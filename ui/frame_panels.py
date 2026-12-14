@@ -27,6 +27,15 @@ class PanelError(Exception):
     pass
 
 
+class MissingPrerequisite(PanelError):
+    """Something the headset needs installed first: what to do, not a fault."""
+    NEEDS = ('chromium',)
+
+    def __init__(self, message, needs):
+        super().__init__(message)
+        self.needs = needs
+
+
 def run(args):
     try:
         p = subprocess.run(args, capture_output=True, text=True, encoding='utf-8', errors='replace',
@@ -198,7 +207,9 @@ def serve():
                 command = ['flatpak', 'run', 'org.chromium.Chromium']
                 profile = Path.home() / '.var/app/org.chromium.Chromium/data/frame-panel-switcher'
             else:
-                raise PanelError('The headset switcher needs Chromium. The companion switcher still works.')
+                raise MissingPrerequisite('The headset switcher needs Chromium on the headset: install Chromium '
+                                          '(org.chromium.Chromium) from Linux apps, then try again. '
+                                          'The companion switcher still works.', 'chromium')
         server = HTTPServer(('127.0.0.1', 0), Handler)
         server.key = secrets.token_urlsafe(32)
         server.closing = False
@@ -316,6 +327,8 @@ def open_switcher(timeout=35):
         raise PanelError('The headset switcher could not start.')
     if 'error' in result:
         _reap_child(proc)
+        if result.get('needs') in MissingPrerequisite.NEEDS:
+            raise MissingPrerequisite(str(result['error']), result['needs'])
         raise PanelError(result['error'])
     return result
 
@@ -332,7 +345,8 @@ def main():
         else:
             print(json.dumps(open_switcher() if args.open else focus(args.focus) if args.focus else state()))
     except (PanelError, OSError) as e:
-        print(json.dumps({'error': str(e)}), flush=True)
+        needs = {'needs': e.needs} if isinstance(e, MissingPrerequisite) else {}
+        print(json.dumps({'error': str(e), **needs}), flush=True)
         return 1
     return 0
 

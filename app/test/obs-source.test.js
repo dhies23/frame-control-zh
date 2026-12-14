@@ -1,7 +1,9 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { createObsSource } = require('../obs-source');
+const fs = require('node:fs');
+const path = require('node:path');
+const { createObsSource, buildSshRouteArgs } = require('../obs-source');
 
 function fixture(prepare) {
   const states = [], children = [];
@@ -85,4 +87,119 @@ test('an unverified host hides the controls and cannot spawn a relay', async () 
   assert.equal(source.status().supported, false);
   await source.start('frame');
   assert.equal(spawned, false);
+});
+
+test('desktop main enables OBS source on Windows and fetches active SSH route', () => {
+  const mainSource = fs.readFileSync(path.join(__dirname, '..', 'main.js'), 'utf8');
+  assert.match(mainSource, /createObsSource\(\{[\s\S]*supported:\s*true/);
+  assert.doesNotMatch(mainSource, /supported:\s*!IS_WIN/);
+  assert.match(mainSource, /getApi\(["']\/api\/connection\/route["']\)/);
+});
+
+test('verified SSH route options are forwarded to the helper with Windows-safe spawn and teardown', async () => {
+  const f = fixture(async () => ({
+    executable: 'C:\\Program Files\\Frame Control\\resources\\python\\python.exe',
+    args: ['-I', '-u', '-B', '-X', 'utf8', 'scripts/obs-headset-source.py'],
+    env: { PATH: 'C:\\Windows\\System32\\OpenSSH' },
+    sshOptions: [
+      '-o', 'StrictHostKeyChecking=yes',
+      '-o', 'HostName=100.64.1.5',
+      '-o', 'HostKeyAlias=frame-control-dev1',
+      '-o', 'UserKnownHostsFile=~/.ssh/frame-control-hosts/dev1',
+      '-o', 'HashKnownHosts=no',
+      '-o', 'User=steamos',
+      '-p', '2222',
+    ],
+  }));
+  assert.equal(f.source.status().supported, true);
+  await f.source.start('frame', 15099);
+  assert.equal(f.children.length, 1);
+  const { child, executable, args, options } = f.children[0];
+  assert.match(executable, /python\.exe$/);
+  assert.deepEqual(options.stdio, ['pipe', 'ignore', 'pipe']);
+  assert.equal(options.windowsHide, true);
+  assert.deepEqual(args, [
+    '-I', '-u', '-B', '-X', 'utf8', 'scripts/obs-headset-source.py',
+    '--ssh-option', 'StrictHostKeyChecking=yes',
+    '--ssh-option', 'HostName=100.64.1.5',
+    '--ssh-option', 'HostKeyAlias=frame-control-dev1',
+    '--ssh-option', 'UserKnownHostsFile=~/.ssh/frame-control-hosts/dev1',
+    '--ssh-option', 'HashKnownHosts=no',
+    '--ssh-option', 'User=steamos',
+    '--ssh-port', '2222',
+    '--frame', 'frame',
+    '--port', '15099',
+    '--control-stdin',
+  ]);
+  f.source.stop();
+  assert.equal(child.stdin.writableEnded, true);
+  assert.equal(f.source.status().state, 'stopping');
+  child.emit('close', 0, null);
+  assert.equal(f.source.status().state, 'idle');
+});
+
+test('buildSshRouteArgs accepts IPv6 with escaped zone, Windows known_hosts paths, and -o Port', () => {
+  assert.deepEqual(
+    buildSshRouteArgs([
+      '-o', 'HostName=fe80::1%%12',
+      '-o', 'UserKnownHostsFile=C:\\Users\\alex\\.ssh\\frame-control-hosts\\dev1',
+      '-o', 'HostKeyAlias=frame-control-dev1',
+      '-o', 'Port=2200',
+    ]),
+    [
+      '--ssh-option', 'HostName=fe80::1%%12',
+      '--ssh-option', 'UserKnownHostsFile=C:\\Users\\alex\\.ssh\\frame-control-hosts\\dev1',
+      '--ssh-option', 'HostKeyAlias=frame-control-dev1',
+      '--ssh-port', '2200',
+    ],
+  );
+  assert.deepEqual(buildSshRouteArgs([]), []);
+  assert.deepEqual(buildSshRouteArgs(undefined), []);
+});
+
+test('unsafe or unknown SSH route options fail preparation and never spawn', async () => {
+  const badCases = [
+    ['-o', 'ProxyCommand=calc.exe'],
+    ['-o', 'LocalCommand=id'],
+    ['-o', 'PermitLocalCommand=yes'],
+    ['-o', 'IdentityFile=~/.ssh/id_ed25519'],
+    ['-o', 'ControlPath=/tmp/mux'],
+    ['-o', 'StrictHostKeyChecking=no'],
+    ['-o', 'StrictHostKeyChecking=off'],
+    ['-o', 'HashKnownHosts=invalid'],
+    ['-o', 'UserKnownHostsFile=/dev/null'],
+    ['-o', 'UserKnownHostsFile=none'],
+    ['-o', 'UserKnownHostsFile=NUL'],
+    ['-o', 'UserKnownHostsFile=~/.ssh/a b'],
+    ['-o', 'UserKnownHostsFile=~/.ssh/../known_hosts'],
+    ['-o', 'UserKnownHostsFile=-bad'],
+    ['-o', 'HostName=-oProxyCommand=id'],
+    ['-o', 'HostName=100.64.1.5%h'],
+    ['-o', 'HostName=192.168.1.5%%eth0'],
+    ['-o', 'HostName=not::valid::ipv6'],
+    ['-o', 'HostName=no-headset.invalid'],
+    ['-o', 'HostKeyAlias=-bad'],
+    ['-o', 'User=bad user'],
+    ['-p', '0'],
+    ['-p', '70000'],
+    ['-p', '22\nProxyCommand=id'],
+    ['-o', 'Port=22', '-p', '22'],
+    ['-F', '/tmp/ssh_config'],
+    ['-J', 'bastion'],
+    ['-o'],
+    'HostName=1.2.3.4',
+  ];
+  for (const sshOptions of badCases) {
+    assert.throws(() => buildSshRouteArgs(sshOptions), Error, `Expected rejection for ${JSON.stringify(sshOptions)}`);
+  }
+  const f = fixture(async () => ({
+    executable: 'python',
+    args: ['helper.py'],
+    env: {},
+    sshOptions: ['-o', 'ProxyCommand=whoami'],
+  }));
+  const res = await f.source.start('frame', 15099);
+  assert.equal(res.state, 'failed');
+  assert.match(res.error, /Unsupported SSH route option/i);
+  assert.equal(f.children.length, 0);
 });

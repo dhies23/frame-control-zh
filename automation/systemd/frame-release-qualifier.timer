@@ -1,0 +1,10 @@
+[Unit]
+Description=Check for a Frame Control release draft to qualify every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitInactiveSec=15min
+Unit=frame-release-qualifier.service
+
+[Install]
+WantedBy=timers.target

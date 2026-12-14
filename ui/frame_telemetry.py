@@ -67,7 +67,8 @@ REPEAT_WINDOW = 600  # the same diagnostic error is sent at most once in this ma
 # peer", or a file name with ssh's words in it, keeps the usual window.
 EXPECTED_CATEGORIES = ('frame_unreachable', 'frame_not_set_up', 'frame_auth')
 # Expected outcomes still belong in fixed-category usage analytics, but not in error tracking.
-NON_EXCEPTION_CATEGORIES = frozenset(('apk_needs_newer_android', 'cancelled', 'desktop_closed', 'rdp_client_missing'))
+NON_EXCEPTION_CATEGORIES = frozenset(('apk_needs_newer_android', 'cancelled', 'desktop_closed',
+                                      'flatpak_wrong_arch', 'rdp_client_missing'))
 # tool_missing is one of them only when the error names the local tool: a bare "[WinError 2]"
 # can just as well be a file missing from Frame Control itself, which is a bug worth seeing.
 NAMED_TOOL_MISSING = re.compile(r"No such file or directory: '(?:ssh|scp|rsync|adb)(?:\.exe)?'")
@@ -78,7 +79,7 @@ NOTICE_VERSION = 2  # raise when the notice lists something new: it's shown agai
 # Events the page may send through /api/telemetry, and the properties each may carry.
 PAGE_EVENTS = {'tab_viewed': {'tab'}, 'update_offered': {'to_version'},
                'update_started': {'to_version'}, 'update_failed': {'to_version', 'error_category'}}
-TABS = {'home', 'games', 'android', 'tools', 'devices', 'control'}
+TABS = {'home', 'apps', 'games', 'tools', 'settings', 'capture', 'devices', 'control', 'android'}
 
 _lock = threading.RLock()
 _send_lock = threading.Lock()  # held while sending; consent changes wait for it
@@ -304,6 +305,7 @@ CATEGORIES = [
     ('android_installer', re.compile(r'INSTALL_(?:FAILED|PARSE_FAILED)_[A-Z_]+')),
     ('apk_needs_newer_android', re.compile(r'needs Android API')),
     ('apk_wrong_abi', re.compile(r'no arm64-v8a build')),
+    ('flatpak_wrong_arch', re.compile(r'no ARM64 \(aarch64\) Linux build on Flathub')),
     ('layer_missing', re.compile(r'OpenXR compatibility layer')),
     ('apk_repack_failed', re.compile(r'could not prepare the APK for the Frame')),
     ('rdp_client_missing', re.compile(r'No RDP client found: install Remmina or FreeRDP')),
@@ -339,7 +341,7 @@ CATEGORIES = [
                                      r'ssh: connect to host |mux_client_|client_loop: |'
                                      r'close - IO is still pending on closed socket')),
     ('ssh_crashed', re.compile(r'ssh (?:exited 3221226091|crashed on this computer)')),
-    ('frame_disk_full', re.compile(r'(?i)No space left|disk full|ENOSPC')),
+    ('frame_disk_full', re.compile(r'(?i)No space left|disk full|ENOSPC|Not enough free space on the Frame')),
     # rsync or scp failed for another reason ("connection unexpectedly closed", or no words at all).
     ('copy_failed', re.compile(r'\Acopying .+ to the Frame failed: ')),
     ('download_failed', re.compile(r'(?i)HTTP (?:Error )?\d{3}|URLError|download|certificate verify failed')),
@@ -465,6 +467,8 @@ def frame_seen(build, version, headset=None, saved=None):
     """The Frame's SteamOS build (public build numbers), once per build for each headset.
     headset: the anonymous hash from frame_status.headset_id; saved: how many headsets
     this copy of the app has set up."""
+    if build:
+        _update_health().note_connected()
     headset = headset if isinstance(headset, str) and re.fullmatch(r'[0-9a-f]{16}', headset) else None
     key = f'{build}/{version}' + (f'/{headset}' if headset else '')
     with _lock:
@@ -493,6 +497,8 @@ def install_finished(kind, ok, seconds=None, error=None, diagnose=True, **props)
             p['installer_code'] = code
     elif not ok:
         p['error_category'] = 'other'
+    category = p.get('error_category')
+    _update_health().note_install(ok, category in NON_EXCEPTION_CATEGORIES or category in EXPECTED_CATEGORIES)
     capture('install_finished', p)
     if error is not None and not ok and diagnose:
         diagnostic(f'{kind} install failed', error)
@@ -697,6 +703,18 @@ def flush(timeout=20):
         return len(batch)
 
 
+def _update_health():
+    import frame_update_health  # it imports this module
+    return frame_update_health
+
+
+def _health_tick():
+    try:
+        _update_health().tick()
+    except Exception:
+        pass
+
+
 def start():
     """Record this start and send in the background from now on."""
     global _flusher
@@ -704,12 +722,14 @@ def start():
         app_started()
     except Exception:
         pass
+    _health_tick()
     with _lock:
         if _flusher:
             return
 
         def loop():
             while True:
+                _health_tick()
                 try:
                     while flush() == 100:  # a full batch: there may be more
                         pass

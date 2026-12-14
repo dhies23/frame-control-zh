@@ -17,6 +17,7 @@ import frame_apk
 import frame_artwork
 import frame_host
 import tempfile
+import uuid
 import zipfile
 from frame_apk_vr import add_launcher_category, drop_split_required
 from frame_apk_sign import repack
@@ -142,22 +143,168 @@ def layer_note(meta):
     return LAYER_MISSING_NOTE if LAYER_MISSING_NOTE in ((meta or {}).get('vr_issues') or []) else ''
 
 
+UNSUPPORTED_FEATURES = {
+    'android.hardware.type.watch': 'Wear OS smartwatch hardware',
+    'android.hardware.type.automotive': 'Android Automotive OS hardware',
+    'android.hardware.telephony': 'cellular telephony hardware',
+    'android.hardware.telephony.gsm': 'GSM cellular hardware',
+    'android.hardware.telephony.cdma': 'CDMA cellular hardware',
+    'android.hardware.nfc': 'NFC hardware',
+    'android.hardware.nfc.hce': 'NFC host card emulation hardware',
+    'android.hardware.fingerprint': 'fingerprint sensor hardware',
+    'android.hardware.biometrics.face': 'face-biometric hardware',
+    'android.hardware.camera.flash': 'camera flash hardware',
+}
+UNSUPPORTED_LIBRARIES = {
+    'com.google.android.maps': 'legacy Google Maps shared library',
+    'com.google.android.wearable': 'Wear OS shared library',
+    'com.google.android.things': 'Android Things shared library',
+    'com.amazon.device.messaging': 'Amazon Device Messaging shared library',
+    'com.sec.android.app.multiwindow': 'Samsung MultiWindow shared library',
+}
+SPACE_HEADROOM_MIN = 256 * 1024**2   # 256 MiB minimum reserve for Lepton boot, artwork and SteamOS safety
+SPACE_HEADROOM_RATIO = 0.15          # 15% overhead for APK/dex/native unpacking and temp files
+SPACE_HEADROOM_MAX = 2 * 1024**3     # cap extra headroom at 2 GiB for multi-GB games
+
+
+def format_bytes(num_bytes):
+    """Human-readable size for preflight storage diagnostics."""
+    n = max(0, int(num_bytes))
+    if n >= 1024**3:
+        gb = n / 1024**3
+        return f'{gb:.1f} GB' if gb >= 10 else f'{gb:.2f} GB'
+    if n >= 1024**2:
+        return f'{max(1, round(n / 1024**2))} MB'
+    if n >= 1024:
+        return f'{max(1, round(n / 1024))} KB'
+    return f'{n} B'
+
+
+def headset_space_headroom(payload_bytes):
+    """Recommended free-space headroom on the Frame for payload_bytes."""
+    payload = max(0, int(payload_bytes))
+    if payload <= 0:
+        return 0
+    return min(SPACE_HEADROOM_MAX, max(SPACE_HEADROOM_MIN, int(payload * SPACE_HEADROOM_RATIO)))
+
+
+def headset_space_required(apk_bytes=0, obb_bytes=0, headroom=None):
+    """Total free bytes required on the Frame for APK + OBB payload plus headroom."""
+    payload = max(0, int(apk_bytes)) + max(0, int(obb_bytes))
+    if payload <= 0:
+        return 0
+    reserve = headset_space_headroom(payload) if headroom is None else max(0, int(headroom))
+    return payload + reserve
+
+
+def _local_file_size(path):
+    try:
+        return os.path.getsize(path)
+    except (OSError, TypeError, ValueError):
+        return 0
+
+
+def headset_free_bytes(target=APPS_DIR):
+    """Available bytes on the Frame filesystem holding target (relative to $HOME, or absolute).
+
+    Walks up to the nearest existing directory (e.g. $HOME on a fresh Frame before
+    ~/Applications/Android exists). Returns None if the remote reply is not a readable
+    POSIX df block count.
+    """
+    if not target or target == '$HOME':
+        probe = 'd="$HOME"'
+    elif str(target).startswith('/'):
+        probe = f'd={shlex.quote(str(target))}'
+    else:
+        rel = str(target).lstrip('/')
+        probe = f'd="$HOME"/{shlex.quote(rel)}'
+    cmd = (f'{probe}; while [ ! -e "$d" ] && [ "$d" != "/" ]; do d=$(dirname "$d"); done; '
+           'df -Pk "$d" 2>/dev/null | awk \'NR==2 {print $4}\'')
+    out = ssh(cmd, timeout=30).strip()
+    lines = [line.strip() for line in out.splitlines() if line.strip()]
+    if not lines or not lines[-1].isascii() or not lines[-1].isdigit():
+        return None
+    return int(lines[-1]) * 1024
+
+
+def check_headset_space(apk_bytes=0, obb_bytes=0, label=None, target=APPS_DIR, headroom=None, free_bytes=None):
+    """Fail fast before copying large APK/OBB payloads if the Frame lacks free space."""
+    payload = max(0, int(apk_bytes)) + max(0, int(obb_bytes))
+    if payload <= 0:
+        return None
+    reserve = headset_space_headroom(payload) if headroom is None else max(0, int(headroom))
+    needed = payload + reserve
+    available = headset_free_bytes(target) if free_bytes is None else free_bytes
+    if available is None:
+        return {'payload': payload, 'headroom': reserve, 'required': needed,
+                'available': None, 'target': target}
+    if available < needed:
+        shortfall = needed - available
+        what = label or 'this Android app'
+        where = (f'~/{target}' if target and not str(target).startswith(('/', '~', '$'))
+                 else (target or '/home'))
+        raise FrameError(
+            f'Not enough free space on the Frame to install {what}: needs about {format_bytes(needed)} '
+            f'({format_bytes(payload)} files + {format_bytes(reserve)} headroom), '
+            f'but only {format_bytes(available)} is available at {where}. '
+            f'Free up at least {format_bytes(shortfall)} on the Frame (for example, remove unused games '
+            'in Storage) and try again.'
+        )
+    return {'payload': payload, 'headroom': reserve, 'required': needed,
+            'available': available, 'target': target}
+
+
 def newer_android_message(label, min_sdk):
     return (f'{label} needs Android API {min_sdk}; Lepton is Android {LEPTON_ANDROID} (API {LEPTON_API}). '
             "This version cannot run on the Frame, and this isn't a setting you can change.")
 
 
-def check_installable(info):
+def check_installable(info, has_splits=False):
+    label = info.get('label') or info.get('package') or 'This APK'
+    split = info.get('split')
+    if split:
+        if info.get('is_feature_split'):
+            raise FrameError(
+                f'{label} ({split}) is a feature split APK, not a standalone base APK. '
+                'Frame Control cannot install feature splits; download a standalone or universal arm64-v8a APK instead.'
+            )
+        raise FrameError(
+            f'{label} ({split}) is a split APK missing its base APK. '
+            'Include the base APK alongside its splits, or download a standalone/universal arm64-v8a APK instead.'
+        )
+    if info.get('split_required') and not has_splits:
+        types = info.get('required_split_types') or []
+        detail = f' ({", ".join(types)})' if types else ''
+        raise FrameError(
+            f'{label} requires split APKs{detail} and cannot run from the base APK alone. '
+            'Include the matching arm64-v8a/asset split APKs together (or download a standalone/universal arm64-v8a APK).'
+        )
     min_sdk = info.get('min_sdk')
     if isinstance(min_sdk, int) and not isinstance(min_sdk, bool) and min_sdk > LEPTON_API:
-        raise FrameError(newer_android_message(info['label'], min_sdk))
+        raise FrameError(newer_android_message(label, min_sdk))
     abis = info.get('abis') or []
     if abis and 'arm64-v8a' not in abis:
         # Sites that offer one APK per ABI (Grayjay: arm64-v8a, armeabi-v7a, x86, x86_64,
         # universal) leave the choice to the user; say which file to fetch instead.
-        raise FrameError(f"{info['label']} has no arm64-v8a build ({', '.join(abis)}); Lepton is 64-bit ARM only. "
+        raise FrameError(f"{label} has no arm64-v8a build ({', '.join(abis)}); Lepton is 64-bit ARM only. "
                          "This file is for other devices: download the APK marked arm64-v8a "
                          "(or arm64, or universal) and install that instead")
+    bad_features = [(f, UNSUPPORTED_FEATURES[f]) for f in (info.get('required_features') or [])
+                    if f in UNSUPPORTED_FEATURES]
+    if bad_features:
+        summary = ', '.join(f'{desc} ({feat})' for feat, desc in bad_features)
+        raise FrameError(
+            f'{label} requires unsupported hardware/platform features on the Frame: {summary}. '
+            'Lepton on Steam Frame does not provide these features; use a standard Android or VR arm64-v8a build instead.'
+        )
+    bad_libs = [(lib, UNSUPPORTED_LIBRARIES[lib]) for lib in (info.get('required_libraries') or [])
+                if lib in UNSUPPORTED_LIBRARIES]
+    if bad_libs:
+        summary = ', '.join(f'{desc} ({lib})' for lib, desc in bad_libs)
+        raise FrameError(
+            f'{label} requires shared Android libraries missing from Lepton: {summary}. '
+            'Android will reject it with INSTALL_FAILED_MISSING_SHARED_LIBRARY; use a build without these vendor dependencies instead.'
+        )
 
 
 # Installs are rare; one at a time avoids every race. Reentrant so a caller (a Quest import's
@@ -188,7 +335,11 @@ def _copy(src, dest, executable=False, timeout=600):
     except subprocess.TimeoutExpired:
         raise FrameError(f'copying {name} to the Frame timed out')
     except subprocess.CalledProcessError as e:
-        raise FrameError(f'copying {name} to the Frame failed: {(e.stderr or "").strip()[-300:]}')
+        stderr = (e.stderr or "").strip()[-300:]
+        if 'no space left' in stderr.lower() or 'enospc' in stderr.lower():
+            raise FrameError(f'Not enough free space on the Frame while copying {name} ({stderr}). '
+                             'Free up space on the Frame and try again.') from e
+        raise FrameError(f'copying {name} to the Frame failed: {stderr}')
     except OSError as e:
         raise FrameError(f'copying {name} to the Frame failed: {e}') from e
     if executable and not rsync:
@@ -213,13 +364,53 @@ def _shortcut_ids():
 
 def _write_meta(d, meta):
     # Write then rename, so a dropped connection can't leave torn JSON behind.
-    ssh(f'cat > {d}/meta.json.tmp && mv {d}/meta.json.tmp {d}/meta.json', input=json.dumps(meta, indent=1))
+    ssh(f'cat > {d}/meta.json.tmp && flock -x {d} mv {d}/meta.json.tmp {d}/meta.json', input=json.dumps(meta, indent=1))
 
 
 # Only files this installer owns. Lepton compatdata and any other files beside
 # the app (including user data) are never part of update rollback.
 UPDATE_FILES = ('app.apk', 'launch.sh', 'instance.id', 'lepton-show-flatscreen',
-                'shortcut.id', 'meta.json', 'artwork')
+                'shortcut.id', 'meta.json')
+RENDERED_ART = tuple(f'artwork/{slot}.{ext}' for slot in frame_artwork.SLOTS for ext in ('png', 'jpg'))
+SOURCE_ART = tuple(f'artwork/source-{slot}.{ext}'
+                   for slot in (*frame_artwork.SLOTS, 'banner', 'feature_graphic', 'screenshot')
+                   for ext in ('png', 'jpg', 'gif'))
+INSTALL_ART = ('artwork/input.json', *RENDERED_ART, *SOURCE_ART)
+CUSTOM_ART = tuple(f'artwork/custom/{slot}.{ext}' for slot in frame_artwork.SLOTS for ext in ('png', 'jpg', 'gif'))
+UPDATE_ART = (*INSTALL_ART, *CUSTOM_ART)
+
+
+def _publish_first(directory, stage, files):
+    """Keep each staged inode as proof of ownership until registration succeeds."""
+    ssh(f'set -eu; test ! -L {directory}; test ! -L {stage}; test ! -L {stage}/artwork; test ! -L {directory}/artwork; '
+        f'for file in {" ".join(files)}; do '
+        f'test -f {stage}/"$file"; test ! -L {stage}/"$file"; '
+        f'ln -T {stage}/"$file" {directory}/"$file"; done')
+
+
+def _register_first(directory, stage, meta, published):
+    """Publish registration last, while the launcher still belongs to this attempt."""
+    _write_meta(stage, meta)
+    marker = f'{directory}/lepton-show-flatscreen'
+    check_mode = '' if meta['flatscreen'] else f'test ! -e {marker}; test ! -L {marker}; '
+    ssh(f'set -euC; test ! -L {directory}; test ! -L {stage}; exec 9< {directory}; flock -x 9; '
+        f'for file in {" ".join(published)}; do test ! -L {directory}/"$file"; '
+        f'test {stage}/"$file" -ef {directory}/"$file"; done; {check_mode}'
+        f'test "$(cat {directory}/instance.id)" = {meta["instance"]}; '
+        f'printf %s {meta["shortcut"]} > {stage}/shortcut.id; '
+        f'ln -T {stage}/shortcut.id {directory}/shortcut.id; ln -T {stage}/meta.json {directory}/meta.json')
+
+
+def _finish_first(directory, stage, failed):
+    """Discard private staging and, on failure, only our still-linked publications."""
+    files = (*UPDATE_FILES, *INSTALL_ART, 'meta.json.tmp', *(path + '.tmp' for path in RENDERED_ART))
+    undo = (f'if [ ! -L {directory}/"$file" ] && [ {stage}/"$file" -ef {directory}/"$file" ]; '
+            f'then rm -f {directory}/"$file"; fi; ') if failed else ''
+    ssh(f'set -eu; test ! -L {directory}; test ! -L {stage}; test ! -L {stage}/artwork; '
+        f'exec 9< {directory}; flock -x 9; test ! -L {directory}/artwork; '
+        f'for file in {" ".join(files)}; do if [ -f {stage}/"$file" ] && [ ! -L {stage}/"$file" ]; then '
+        + undo + f'rm -f {stage}/"$file"; fi; done; rmdir {stage}/artwork {stage}'
+        + (f'; rmdir {directory}/artwork {directory}' if failed else ''), timeout=30)
 
 
 class UpdateRecoveryPending(FrameError):
@@ -240,11 +431,14 @@ def _check_update_guard(reply, d):
 
 def _backup_update(d):
     backup = f'{d}/.frame-update-backup'
-    files = ' '.join(UPDATE_FILES[1:])
+    files = ' '.join((*UPDATE_FILES[1:], *UPDATE_ART))
     # The APK is only ever replaced by rename, so a hard link keeps its old bytes
     # without a second multi-gigabyte copy. Smaller mutable files need copies.
-    reply = ssh(_update_guard(d) + f'set -eu; mkdir {backup}; ln {d}/app.apk {backup}/app.apk; '
-        f'for f in {files}; do if [ -e {d}/"$f" ]; then cp -pR {d}/"$f" {backup}/"$f"; fi; done; '
+    reply = ssh(_update_guard(d) + f'set -eu; exec 9< {d}; flock -x 9; ' + _update_guard(d) +
+        f'test ! -L {d}/artwork; test ! -L {d}/artwork/custom; '
+        f'mkdir {backup}; mkdir -p {backup}/artwork/custom; ln {d}/app.apk {backup}/app.apk; '
+        f'for file in {files}; do test ! -L {d}/"$file"; if [ -e {d}/"$file" ]; then '
+        f'test -f {d}/"$file"; cp -p {d}/"$file" {backup}/"$file"; fi; done; '
         f'touch {backup}/ready', timeout=120)
     _check_update_guard(reply, d)
 
@@ -253,11 +447,14 @@ def _restore_update(d, keep_backup=False):
     backup = f'{d}/.frame-update-backup'
     # Retain the snapshot if any restore step fails, so refresh-art can retry.
     ssh(f'set -eu; test -f {backup}/ready; '
-        f'for f in {" ".join(UPDATE_FILES)}; do '
-        f'if [ -e {backup}/"$f" ]; then '
-        f'rm -rf {d}/"$f"; cp -pR {backup}/"$f" {d}/"$f"; '
-        f'else rm -rf {d}/"$f"; fi; done; '
-        f'rm -f {d}/app.apk.part {d}/meta.json.tmp; '
+        f'test ! -L {d}/artwork; test ! -L {d}/artwork/custom; '
+        f'test ! -L {backup}/artwork; test ! -L {backup}/artwork/custom; '
+        f'for file in {" ".join((*UPDATE_FILES, *UPDATE_ART))}; do '
+        f'test ! -L {backup}/"$file"; '
+        f'case "$file" in artwork/*) test -f {backup}/"$file" || continue; mkdir -p {d}/"${{file%/*}}";; esac; '
+        f'rm -f {d}/"$file"; '
+        f'if [ -f {backup}/"$file" ]; then cp -p {backup}/"$file" {d}/"$file"; fi; done; '
+        f'rm -f {d}/meta.json.tmp; '
         + ('' if keep_backup else f'rm -rf {backup}'), timeout=120)
 
 
@@ -293,14 +490,15 @@ def _split_manifest(path, name):
         elements = frame_apk.manifest_elements(frame_apk._read(z, 'AndroidManifest.xml', frame_apk.MAX_MANIFEST))
     attrs = next((a for tag, a in elements if tag == 'manifest'), {})
     split = (attrs.get('split') or (None, None, None))[2]
-    feature = attrs.get('isFeatureSplit')
-    if feature and feature[1]:
+    if frame_apk._manifest_bool(attrs.get('isFeatureSplit'), False):
         raise FrameError(f'{name} ({split or "split"}) is a feature split with its own code and manifest; '
-                         'Frame Control can only merge splits that add native libraries or assets')
+                         'Frame Control can only merge splits that add native libraries or assets. '
+                         'Download a standalone or universal arm64-v8a APK instead.')
     extra = sorted({tag for tag, _ in elements if tag not in SPLIT_TAGS})
     if extra:
         raise FrameError(f'{name} ({split or "split"}) declares <{">, <".join(extra)}> in its manifest; '
-                         'Frame Control can only merge splits that add native libraries or assets')
+                         'Frame Control can only merge splits that add native libraries or assets. '
+                         'Download a standalone or universal arm64-v8a APK instead.')
     return (attrs.get('package') or (None, None, None))[2], split
 
 
@@ -331,17 +529,21 @@ def split_entries(base, splits):
                         # A config split for native code may carry an empty table; any resource needs merging.
                         if not resources_empty(frame_apk._read(z, entry, frame_apk.MAX_ARSC)):
                             raise FrameError(f'{label} holds screen-density or language resources; Frame Control '
-                                             'can only merge splits that add native libraries or assets')
+                                             'can only merge splits that add native libraries or assets. '
+                                             'Download a standalone or universal arm64-v8a APK instead.')
                         continue
                     if entry.startswith('res/'):
                         raise FrameError(f'{label} holds screen-density or language resources ({entry}); Frame '
-                                         'Control can only merge splits that add native libraries or assets')
+                                         'Control can only merge splits that add native libraries or assets. '
+                                         'Download a standalone or universal arm64-v8a APK instead.')
                     if re.fullmatch(r'classes[0-9]*\.dex', entry):
                         raise FrameError(f'{label} contains code ({entry}); Frame Control can only merge splits '
-                                         'that add native libraries or assets')
+                                         'that add native libraries or assets. '
+                                         'Download a standalone or universal arm64-v8a APK instead.')
                     if not SPLIT_ADDS.fullmatch(entry):
                         raise FrameError(f'{label} contains {entry}; Frame Control can only merge splits that '
-                                         'add native libraries or assets')
+                                         'add native libraries or assets. '
+                                         'Download a standalone or universal arm64-v8a APK instead.')
                     if entry in taken:
                         raise FrameError(f'{name} and another part of the app both contain {entry}')
                     if member.compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
@@ -569,12 +771,22 @@ def install(apk_path, flatscreen=None, name=None, source=None, icon_png=None, xr
     """splits: the rest of a split APK (base first, as apk_path); merged into one APK first."""
     if splits:
         start = time.time()
+        base_info = None
+        try:
+            base_info = apk_info(apk_path)
+            added = split_entries(apk_path, list(splits))
+            split_abis = sorted({n.split('/')[1] for n in added if n.startswith('lib/') and n.count('/') >= 2})
+            combined_abis = sorted(set(base_info.get('abis') or []) | set(split_abis))
+            check_installable(dict(base_info, abis=combined_abis), has_splits=True)
+        except Exception as e:  # reported like any other failed install
+            _after_install(base_info, None, e, start)
+            raise
         with tempfile.TemporaryDirectory(prefix=f'{TMP_PREFIX}{os.getpid()}-') as tmp:
             merged = os.path.join(tmp, 'merged.apk')
             try:
                 merge_splits(apk_path, list(splits), merged)
             except Exception as e:  # reported like any other failed install
-                _after_install(None, None, e, start)
+                _after_install(base_info, None, e, start)
                 raise
             meta = install(merged, flatscreen, name, source or os.path.basename(apk_path), icon_png, xr_compat, artwork)
             return meta
@@ -633,23 +845,52 @@ def _install(apk_path, info, pkg, flatscreen, name, source, artwork=None):
     d = f'{APPS_DIR}/{pkg}'
     # Outside this attempt's transaction/error handler: a refusal cannot replace
     # an earlier orphan ID, rollback uncertainty, snapshot or recovery record.
-    _check_update_guard(ssh(_update_guard(d)), d)
+    state = ssh(_update_guard(d) + f'if [ -e {d} ] || [ -L {d} ]; then echo FRAME_APP_PRESENT; fi')
+    _check_update_guard(state, d)
+    apk_size = _local_file_size(apk_path)
+    if apk_size:
+        check_headset_space(apk_bytes=apk_size, label=name or info['label'], target=APPS_DIR)
+    existing = read_meta(pkg)
+    if (not existing and state.strip() == 'FRAME_APP_PRESENT') or (existing and existing['package'] != pkg):
+        raise FrameError(f'Cannot confirm the existing installation at {d}. Check its metadata before retrying')
+    iid = existing['instance'] if existing else instance_id(pkg)
+    custom = _read_custom_art(d) if existing and existing.get('custom_artwork') else {}
     try:
-        images, art_warnings = frame_artwork.prepare(name or info['label'], info.get('icon_png'), artwork)
+        images, art_warnings = frame_artwork.prepare(
+            name or info['label'], info.get('icon_png'), artwork,
+            **({'custom': custom} if custom else {}))
     except (ValueError, OSError) as e:
         raise FrameError(f'could not prepare artwork: {e}') from e
-    iid = instance_id(pkg)
-    existing = read_meta(pkg)
     ok, created, backed_up, library_started = False, None, False, False
+    attempt = f'{d}/.install-{uuid.uuid4().hex}'
+    if existing:
+        _check_update_guard(ssh(_update_guard(d) + f'test ! -L {d} && test -f {d}/app.apk && test ! -L {d}/app.apk && '
+                                f'test ! -L {d}/meta.json && test -f {d}/instance.id && test ! -L {d}/instance.id && '
+                                f'test "$(cat {d}/instance.id)" = {iid}'), d)
+    else:
+        try:
+            ssh(f'mkdir -p {APPS_DIR} && mkdir {d} && mkdir -m 700 {attempt} && mkdir {attempt}/artwork {d}/artwork')
+        except FrameError as error:
+            raise FrameError(f'Cannot claim a new app folder at {d}. Check the installation before retrying: {error}') from error
+    upload = attempt if existing else f'{attempt}/app.apk'
+    launcher = upload + '.sh' if existing else f'{attempt}/launch.sh'
+    snapshot_started = False
     try:
-        ssh(f'mkdir -p {d}')
+        _copy(apk_path, upload)
+        _copy(LAUNCHER, launcher, executable=True, timeout=120)
+        marker = f'touch {d}/lepton-show-flatscreen' if flatscreen else f'rm -f {d}/lepton-show-flatscreen'
         if existing:
+            snapshot_started = True
             _backup_update(d)
             backed_up = True
-        _copy(apk_path, f'{d}/app.apk.part')
-        _copy(LAUNCHER, f'{d}/launch.sh', executable=True, timeout=120)
-        marker = f'touch {d}/lepton-show-flatscreen' if flatscreen else f'rm -f {d}/lepton-show-flatscreen'
-        ssh(f'mv {d}/app.apk.part {d}/app.apk && echo {iid} > {d}/instance.id && {marker}')
+            ssh(f'mv -T {upload} {d}/app.apk && mv -T {launcher} {d}/launch.sh && {marker}')
+        else:
+            ssh(f'set -euC; echo {iid} > {attempt}/instance.id; '
+                + (f': > {attempt}/lepton-show-flatscreen' if flatscreen else ':'))
+            files = ['app.apk', 'launch.sh', 'instance.id']
+            if flatscreen:
+                files.append('lepton-show-flatscreen')
+            _publish_first(d, attempt, files)
         home = ssh('echo $HOME').strip()
         shortcut = _int((existing or {}).get('shortcut'))
         if not shortcut or shortcut not in _shortcut_ids():
@@ -660,11 +901,13 @@ def _install(apk_path, info, pkg, flatscreen, name, source, artwork=None):
                 raise FrameError(f'Steam did not return a shortcut id (got {reply[:80]!r})')
             created = shortcut
         library_started = True  # configure can mutate Steam before raising
-        presentation = apply_library(shortcut, name or info['label'], d, images,
+        presentation = apply_library(shortcut, name or info['label'], d if existing else attempt, images,
+                                     publish_to=None if existing else d,
                                      vr=not flatscreen, home=home,
                                      exe=f'{home}/{d}/launch.sh', start_dir=f'{home}/{d}',
                                      details={'package': pkg, 'version': info['version'],
-                                              'source': source or os.path.basename(apk_path)})
+                                              'source': source or os.path.basename(apk_path)},
+                                     **({'custom_slots': set(custom)} if custom else {}))
         presentation['warnings'] = art_warnings + presentation.get('warnings', [])
         meta = {'package': pkg, 'label': name or info['label'], 'version': info['version'],
                 'version_code': info.get('version_code'),
@@ -674,8 +917,12 @@ def _install(apk_path, info, pkg, flatscreen, name, source, artwork=None):
                 'flatscreen': flatscreen, 'installed': time.strftime('%Y-%m-%dT%H:%M:%S'),
                 'source': source or os.path.basename(apk_path),
                 'library_warnings': presentation.get('warnings', []),
-                'artwork': presentation.get('artwork', {}), 'library_version': 2}
-        _write_meta(d, meta)
+                'artwork': presentation.get('artwork', {}),
+                'custom_artwork': sorted(custom), 'library_version': 2}
+        if existing:
+            _write_meta(d, meta)
+        else:
+            _register_first(d, attempt, meta, files)
         if backed_up:
             ssh(f'rm -rf {d}/.frame-update-backup', timeout=30)
         ok = True
@@ -683,7 +930,21 @@ def _install(apk_path, info, pkg, flatscreen, name, source, artwork=None):
     except UpdateRecoveryPending:
         raise  # a recovery appeared after preflight; this attempt still owns nothing
     except Exception as error:
-        if existing:
+        if not existing:
+            issues = []
+            if created:
+                try:
+                    shortcut_tool('remove', str(created))
+                except Exception:
+                    issues.append(f'Check Steam for leftover shortcut {created}')
+            try:
+                _finish_first(d, attempt, failed=True)
+            except Exception:
+                issues.append(f'Inspect {d} and preserve or move aside remaining files before retrying')
+            if issues:
+                raise FrameError(f'{error}. ' + '. '.join(issues)) from error
+            raise
+        if snapshot_started:
             orphan, cleanup_error = None, None
             if created:
                 try:
@@ -725,42 +986,44 @@ def _install(apk_path, info, pkg, flatscreen, name, source, artwork=None):
                 raise FrameError(message) from error
         raise
     finally:
-        if not ok and created:
+        if not existing and ok:
             try:
-                shortcut_tool('remove', str(created))
+                _finish_first(d, attempt, failed=False)
             except Exception:
-                pass
-        if not ok and not existing:
-            # A first install that failed part-way: don't leave an orphan folder behind.
+                meta['library_warnings'].append(f'Check for leftover installation files at {attempt}')
+        if existing and not ok:
             try:
-                ssh(f'rm -rf {d}', timeout=30)
-            except Exception:
-                pass
-        elif not ok and backed_up:
-            # No executable files or backups are deleted here. Rollback above
-            # reports its own failure and retains the snapshot for repair.
-            try:
-                ssh(f'rm -f {d}/app.apk.part', timeout=30)
+                ssh(f'rm -f {upload} {launcher}', timeout=30)
             except Exception:
                 pass
 
 
 
 def apply_library(shortcut, label, directory, images, vr=None, home=None, exe='', start_dir='', details=None,
-                  category='Android', fill_only=False):
+                  category='Android', fill_only=False, custom_slots=None, publish_to=None):
     """Mandatory for every sideload: render all five slots before reporting success.
 
     vr None leaves Steam's VR flag as it is (devkit titles declare their own). fill_only (automatic
-    backfill) sets only slots Steam has no art for, and never the name, exe or flags."""
+    backfill) sets only slots Steam has no art for, and never the name, exe or flags.
+    custom_slots names user-uploaded slots persisted under artwork/custom/ so automatic refresh
+    and backfill never overwrite them."""
     home = home or ssh('echo $HOME').strip()
     d = directory
-    ssh(f'mkdir -p {shlex.quote(d)}/artwork')
+    custom_set = set(custom_slots or ()) & set(frame_artwork.SLOTS)
+    ssh(f'mkdir -p {shlex.quote(d)}/artwork' + ('/custom' if custom_set else ''))
     paths = {}
     for slot, (ext, data) in images.items():
-        path = f'{d}/artwork/source-{slot}.{ext}'
-        ssh(f'cat > {shlex.quote(path)}', input=data)
+        if slot in custom_set:
+            stale = ' '.join(shlex.quote(f'{d}/artwork/custom/{slot}.{e}') for e in ('png', 'jpg', 'gif') if e != ext)
+            path = f'{d}/artwork/custom/{slot}.{ext}'
+            ssh(f'rm -f {stale} && cat > {shlex.quote(path)}', input=data)
+        else:
+            path = f'{d}/artwork/source-{slot}.{ext}'
+            ssh(f'cat > {shlex.quote(path)}', input=data)
         paths[slot] = f'{home}/{path}' if not path.startswith('/') else path
     manifest = {'label': label, 'images': paths}
+    if custom_set:
+        manifest['custom'] = sorted(custom_set)
     plan = f'{d}/artwork/input.json'
     ssh(f'cat > {shlex.quote(plan)}', input=json.dumps(manifest))
     absolute = f'{home}/{plan}' if not plan.startswith('/') else plan
@@ -772,6 +1035,19 @@ def apply_library(shortcut, label, directory, images, vr=None, home=None, exe=''
     art = rendered.get('paths') if isinstance(rendered, dict) else None
     if not isinstance(art, dict) or set(art) != set(frame_artwork.SLOTS):
         raise FrameError('Steam artwork renderer did not produce every slot')
+    if publish_to:
+        staged = f'{home}/{directory}/'
+        final = f'{home}/{publish_to}/'
+        manifest['images'] = {slot: path.replace(staged, final, 1) for slot, path in paths.items()}
+        ssh(f'cat > {shlex.quote(plan)}', input=json.dumps(manifest))
+        files = [path.removeprefix(staged) for path in paths.values()]
+        if not set(files).issubset(SOURCE_ART) or any(
+                path not in (f'{staged}artwork/{slot}.png', f'{staged}artwork/{slot}.jpg')
+                for slot, path in art.items()):
+            raise FrameError('Unexpected staged artwork path')
+        files.extend(path.removeprefix(staged) for path in art.values())
+        _publish_first(publish_to, directory, ['artwork/input.json', *files])
+        art = {slot: path.replace(staged, final, 1) for slot, path in art.items()}
     try:
         result = json.loads(shortcut_tool('configure', str(shortcut), label, exe, start_dir, art['icon'],
                                           '' if vr is None else '1' if vr else '0', json.dumps(art),
@@ -786,29 +1062,190 @@ def apply_library(shortcut, label, directory, images, vr=None, home=None, exe=''
     result['warnings'] = (list(rendered_warnings) if isinstance(rendered_warnings, list) else []) + \
         (list(result_warnings) if isinstance(result_warnings, list) else [])
     result['artwork'] = art
-    if category == 'Android':
+    result['custom_artwork'] = sorted(custom_set)
+    if category == 'Android' and not publish_to:
         ssh(f'cat > {shlex.quote(d)}/shortcut.id', input=str(int(shortcut)))
     return result
 
 
 def cached_art_script(d):
-    """Frame-side Python that loads the source images kept beside d's last render into `cached`."""
+    """Frame-side Python that loads source images kept beside d's last render into `cached`
+    and user-uploaded custom slot images from artwork/custom/ into `custom`."""
     return f"""import base64, json, os
-cached = {{}}
+cached, custom = {{}}, {{}}
 directory = os.path.realpath({d!r})
+custom_dir = os.path.realpath(os.path.join(directory, 'artwork', 'custom'))
+try:
+    if os.path.isdir(custom_dir):
+        for slot in ('grid', 'wide', 'hero', 'logo', 'icon'):
+            for ext in ('png', 'jpg', 'gif'):
+                cpath = os.path.join(custom_dir, slot + '.' + ext)
+                if os.path.isfile(cpath) and not os.path.islink(cpath):
+                    with open(cpath, 'rb') as f:
+                        data = f.read(12 * 1024 * 1024 + 1)
+                    if len(data) <= 12 * 1024 * 1024:
+                        custom[slot] = base64.b64encode(data).decode()
+                    break
+except OSError:
+    pass
 try:
     with open(os.path.join(directory, 'artwork/input.json')) as f:
         plan = json.load(f)
     for slot, path in plan.get('images', {{}}).items():
-        if os.path.commonpath([os.path.realpath(path), directory]) != directory:
+        real = os.path.realpath(path)
+        if os.path.commonpath([real, directory]) != directory:
             continue
-        with open(path, 'rb') as f:
+        if os.path.commonpath([real, custom_dir]) == custom_dir:
+            continue
+        with open(real, 'rb') as f:
             data = f.read(12 * 1024 * 1024 + 1)
         if len(data) <= 12 * 1024 * 1024:
             cached[slot] = base64.b64encode(data).decode()
 except (OSError, ValueError, TypeError, AttributeError):
     pass
 """
+
+
+def _decode_art_map(raw, allowed=None):
+    out = {}
+    if not isinstance(raw, dict):
+        return out
+    for k, v in raw.items():
+        if isinstance(k, str) and isinstance(v, str) and v and (allowed is None or k in allowed):
+            try:
+                out[k] = base64.b64decode(v, validate=True)
+            except ValueError:
+                pass
+    return out
+
+
+def _read_custom_art(d):
+    """Load persisted user-uploaded custom artwork bytes from <d>/artwork/custom/ on the Frame."""
+    script = cached_art_script(d) + "print(json.dumps(custom))\n"
+    try:
+        parsed = json.loads(ssh('python3 -', input=script, timeout=60))
+    except (ValueError, FrameError):
+        return {}
+    return _decode_art_map(parsed, allowed=set(frame_artwork.SLOTS))
+
+
+def clear_custom_art(d, slot=None):
+    """Remove persisted custom artwork file(s) from <d>/artwork/custom/ on the Frame."""
+    if slot is None:
+        ssh(f'rm -rf {shlex.quote(d)}/artwork/custom', timeout=30)
+    else:
+        slot = frame_artwork.validate_slot(slot)
+        files = ' '.join(shlex.quote(f'{d}/artwork/custom/{slot}.{e}') for e in ('png', 'jpg', 'gif'))
+        ssh(f'rm -f {files}', timeout=30)
+
+
+def inspect_artwork_dir(directory, name, kind, item_id):
+    """Return metadata for all five Steam artwork slots under directory/artwork on the Frame."""
+    script = f"""import json, os
+directory = os.path.realpath({directory!r})
+art_dir = os.path.join(directory, 'artwork')
+custom_dir = os.path.join(art_dir, 'custom')
+out = {{}}
+for slot in ('grid', 'wide', 'hero', 'logo', 'icon'):
+    entry = {{'source': 'auto', 'has_image': False, 'ext': None, 'size_bytes': None, 'mtime': None}}
+    for ext in ('png', 'jpg', 'gif'):
+        p = os.path.join(custom_dir, slot + '.' + ext)
+        if os.path.isfile(p) and not os.path.islink(p):
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            entry.update(source='custom', has_image=True, ext=ext, size_bytes=st.st_size, mtime=int(st.st_mtime))
+            break
+    for ext in ('png', 'jpg'):
+        p = os.path.join(art_dir, slot + '.' + ext)
+        if os.path.isfile(p) and not os.path.islink(p):
+            try:
+                st = os.stat(p)
+            except OSError:
+                continue
+            entry['has_image'] = True
+            if entry['ext'] is None:
+                entry.update(ext=ext, size_bytes=st.st_size)
+            entry['mtime'] = max(entry['mtime'] or 0, int(st.st_mtime))
+            break
+    out[slot] = entry
+print(json.dumps(out))
+"""
+    try:
+        raw = json.loads(ssh('python3 -', input=script, timeout=30))
+    except ValueError as e:
+        raise FrameError(f'could not read artwork status: {e}') from e
+    if not isinstance(raw, dict):
+        raise FrameError('could not read artwork status')
+    slots = []
+    for slot in frame_artwork.SLOT_ORDER:
+        info = dict(frame_artwork.SLOT_INFO[slot])
+        state = raw.get(slot) if isinstance(raw.get(slot), dict) else {}
+        info.update(
+            source='custom' if state.get('source') == 'custom' else 'auto',
+            has_image=bool(state.get('has_image')),
+            ext=state.get('ext') if isinstance(state.get('ext'), str) else None,
+            size_bytes=state.get('size_bytes') if isinstance(state.get('size_bytes'), int) else None,
+            mtime=state.get('mtime') if isinstance(state.get('mtime'), int) else None,
+        )
+        slots.append(info)
+    return {
+        'kind': kind,
+        'id': item_id,
+        'name': str(name or item_id),
+        'limits': {
+            'max_bytes': frame_artwork.MAX_IMAGE,
+            'max_pixels': frame_artwork.MAX_PIXELS,
+            'max_side': frame_artwork.MAX_SIDE,
+            'gif_max_side': frame_artwork.MAX_GIF_SIDE,
+            'formats': ['png', 'jpg', 'gif'],
+        },
+        'custom_slots': [s['slot'] for s in slots if s['source'] == 'custom'],
+        'slots': slots,
+    }
+
+
+def read_artwork_image(directory, slot):
+    """Read the current preview image bytes for slot under directory/artwork on the Frame.
+
+    Returns (bytes, content_type) or None if the slot has no image on disk yet."""
+    slot = frame_artwork.validate_slot(slot)
+    script = f"""import base64, json, os
+directory = os.path.realpath({directory!r})
+art_dir = os.path.join(directory, 'artwork')
+custom_dir = os.path.join(art_dir, 'custom')
+slot = {slot!r}
+found = None
+for base, exts in ((art_dir, ('png', 'jpg')), (custom_dir, ('png', 'jpg', 'gif'))):
+    for ext in exts:
+        p = os.path.join(base, slot + '.' + ext)
+        if os.path.isfile(p) and not os.path.islink(p):
+            with open(p, 'rb') as f:
+                data = f.read(12 * 1024 * 1024 + 1)
+            if 0 < len(data) <= 12 * 1024 * 1024:
+                found = {{'ext': ext, 'data': base64.b64encode(data).decode('ascii')}}
+                break
+    if found:
+        break
+print(json.dumps(found))
+"""
+    try:
+        found = json.loads(ssh('python3 -', input=script, timeout=60))
+    except ValueError as e:
+        raise FrameError(f'could not read artwork image: {e}') from e
+    if not isinstance(found, dict) or not isinstance(found.get('data'), str):
+        return None
+    try:
+        data = base64.b64decode(found['data'], validate=True)
+    except ValueError:
+        return None
+    try:
+        kind = frame_artwork.image_type(data)
+    except ValueError:
+        return None
+    mime = {'png': 'image/png', 'jpg': 'image/jpeg', 'gif': 'image/gif'}[kind]
+    return data, mime
 
 
 def _apk_parser_script():
@@ -897,9 +1334,9 @@ def refresh_art(pkg=None, artwork=None, fill_only=False):
             shortcut_tool('remove', str(orphan))
         # Parse the APK on the Frame, transferring only its icon/label, not the APK.
         script = _apk_parser_script()
-        script += f"info = sys.modules['frame_apk'].apk_info({(d + '/app.apk')!r})\n"
+        script += f"try:\n    info = sys.modules['frame_apk'].apk_info({(d + '/app.apk')!r})\nexcept Exception:\n    info = {{}}\n"
         script += "info['icon_png'] = base64.b64encode(info.get('icon_png') or b'').decode()\n"
-        script += cached_art_script(d) + "info['artwork'] = cached\nprint(json.dumps(info))\n"
+        script += cached_art_script(d) + "info['artwork'] = cached\ninfo['custom_artwork'] = custom\nprint(json.dumps(info))\n"
         try:
             info = json.loads(ssh('python3 -', input=script))
         except ValueError as e:
@@ -911,16 +1348,12 @@ def refresh_art(pkg=None, artwork=None, fill_only=False):
             icon = base64.b64decode(icon_b64, validate=True) if isinstance(icon_b64, str) and icon_b64 else b''
         except ValueError:
             icon = b''
-        raw_art = info.get('artwork') if isinstance(info.get('artwork'), dict) else {}
-        cached = {}
-        for k, v in raw_art.items():
-            if isinstance(k, str) and isinstance(v, str) and v:
-                try:
-                    cached[k] = base64.b64decode(v, validate=True)
-                except ValueError:
-                    pass
+        cached = _decode_art_map(info.get('artwork'))
+        custom = _decode_art_map(info.get('custom_artwork'), allowed=set(frame_artwork.SLOTS))
         try:
-            images, warnings = frame_artwork.prepare(m['label'], icon, artwork if artwork is not None else cached)
+            images, warnings = frame_artwork.prepare(
+                m['label'], icon, artwork if artwork is not None else cached,
+                **({'custom': custom} if custom else {}))
         except (ValueError, OSError) as e:
             raise FrameError(f'could not prepare artwork: {e}') from e
         home = ssh('echo $HOME').strip()
@@ -935,7 +1368,8 @@ def refresh_art(pkg=None, artwork=None, fill_only=False):
         try:
             result = apply_library(m['shortcut'], m['label'], d, images, vr=not m.get('flatscreen', True),
                                    home=home, exe=f'{home}/{d}/launch.sh', start_dir=f'{home}/{d}', details=m,
-                                   fill_only=fill_only and not created and not recovering)
+                                   fill_only=fill_only and not created and not recovering,
+                                   **({'custom_slots': set(custom)} if custom else {}))
         except Exception:
             if created:
                 try:
@@ -943,7 +1377,7 @@ def refresh_art(pkg=None, artwork=None, fill_only=False):
                 except FrameError:
                     pass  # keep the render error, not the cleanup's
             raise
-        m.update(artwork=result.get('artwork', {}), library_version=2, art_pending=False)
+        m.update(artwork=result.get('artwork', {}), custom_artwork=sorted(custom), library_version=2, art_pending=False)
         m['library_warnings'] = warnings + result.get('warnings', [])
         m['artwork_refreshed'] = time.strftime('%Y-%m-%dT%H:%M:%S')
         _write_meta(d, m)
@@ -956,6 +1390,91 @@ def refresh_art(pkg=None, artwork=None, fill_only=False):
                 f'mv {d}/update-recovery.json.tmp {d}/update-recovery.json', input=json.dumps(recovery))
             _finish_update_recovery(d)
         return m
+
+
+def artwork_status(pkg):
+    m = _meta_or_fail(pkg)
+    return inspect_artwork_dir(f'{APPS_DIR}/{pkg}', m['label'], 'android', pkg)
+
+
+def artwork_image(pkg, slot):
+    _meta_or_fail(pkg)
+    return read_artwork_image(f'{APPS_DIR}/{pkg}', slot)
+
+
+def set_custom_artwork(pkg, slot, data):
+    """Validate and apply a user-uploaded custom image for one Steam artwork slot of an Android app."""
+    slot = frame_artwork.validate_slot(slot)
+    ext, width, height, normalized = frame_artwork.validate_custom_image(data)
+    with _install_lock:
+        m = _meta_or_fail(pkg)
+        d = f'{APPS_DIR}/{pkg}'
+        _check_update_guard(ssh(_update_guard(d)), d)
+        script = _apk_parser_script()
+        script += f"try:\n    info = sys.modules['frame_apk'].apk_info({(d + '/app.apk')!r})\nexcept Exception:\n    info = {{}}\n"
+        script += "info['icon_png'] = base64.b64encode(info.get('icon_png') or b'').decode()\n"
+        script += cached_art_script(d) + "info['artwork'] = cached\ninfo['custom_artwork'] = custom\nprint(json.dumps(info))\n"
+        try:
+            info = json.loads(ssh('python3 -', input=script))
+        except ValueError as e:
+            raise FrameError(f'could not read installed APK info: {e}') from e
+        if not isinstance(info, dict):
+            raise FrameError('could not read installed APK info')
+        icon_b64 = info.get('icon_png')
+        try:
+            icon = base64.b64decode(icon_b64, validate=True) if isinstance(icon_b64, str) and icon_b64 else b''
+        except ValueError:
+            icon = b''
+        cached = _decode_art_map(info.get('artwork'))
+        custom = _decode_art_map(info.get('custom_artwork'), allowed=set(frame_artwork.SLOTS))
+        custom[slot] = normalized
+        try:
+            images, warnings = frame_artwork.prepare(m['label'], icon, cached, custom=custom, use_provider=False)
+        except (ValueError, OSError) as e:
+            raise FrameError(f'could not prepare artwork: {e}') from e
+        home = ssh('echo $HOME').strip()
+        created = False
+        if not m['shortcut'] or m['shortcut'] not in _shortcut_ids():
+            reply = shortcut_tool('add', m['label'], f'{home}/{d}/launch.sh', f'{home}/{d}')
+            m['shortcut'] = _int(reply.strip().splitlines()[-1] if reply.strip() else None)
+            if not m['shortcut']:
+                raise FrameError('Steam did not create the missing shortcut')
+            m['game_id'] = game_id(m['shortcut'])
+            created = True
+        try:
+            result = apply_library(m['shortcut'], m['label'], d, images, vr=not m.get('flatscreen', True),
+                                   home=home, exe=f'{home}/{d}/launch.sh', start_dir=f'{home}/{d}', details=m,
+                                   fill_only=False, custom_slots=set(custom))
+        except Exception:
+            if created:
+                try:
+                    shortcut_tool('remove', str(m['shortcut']))
+                except FrameError:
+                    pass
+            raise
+        m.update(artwork=result.get('artwork', {}), custom_artwork=sorted(custom), library_version=2, art_pending=False)
+        m['library_warnings'] = warnings + result.get('warnings', [])
+        m['artwork_refreshed'] = time.strftime('%Y-%m-%dT%H:%M:%S')
+        _write_meta(d, m)
+        status = inspect_artwork_dir(d, m['label'], 'android', pkg)
+        status['warnings'] = m['library_warnings']
+        status['uploaded'] = {'slot': slot, 'ext': ext, 'width': width, 'height': height, 'size_bytes': len(normalized)}
+        return status
+
+
+def reset_custom_artwork(pkg, slot=None):
+    """Reset one or all custom artwork slots of an Android app back to automatic / SteamGridDB art."""
+    if slot is not None:
+        slot = frame_artwork.validate_slot(slot)
+    with _install_lock:
+        m = _meta_or_fail(pkg)
+        d = f'{APPS_DIR}/{pkg}'
+        _check_update_guard(ssh(_update_guard(d)), d)
+        clear_custom_art(d, slot)
+        updated = refresh_art(pkg)
+        status = inspect_artwork_dir(d, updated['label'], 'android', pkg)
+        status['warnings'] = updated.get('library_warnings', [])
+        return status
 
 def _int(v):
     if isinstance(v, bool):
@@ -971,19 +1490,29 @@ def read_meta(pkg):
     if not _valid_pkg(pkg):
         return None
     try:
-        m = json.loads(ssh(f'cat {APPS_DIR}/{pkg}/meta.json 2>/dev/null || true') or 'null')
-    except (ValueError, FrameError):
+        return _parse_meta(ssh(f'cat {APPS_DIR}/{pkg}/meta.json 2>/dev/null || true'))
+    except FrameError:
         return None
-    return _clean_meta(m)
+
+
+def _parse_meta(text):
+    try:
+        return _clean_meta(json.loads(text)) if isinstance(text, str) else None
+    except (ValueError, OverflowError, RecursionError):
+        return None
 
 
 def _clean_meta(m):
     """A usable meta dict with integer ids, or None if it's missing what we need."""
     if not isinstance(m, dict) or not _valid_pkg(m.get('package')):
         return None
-    iid, shortcut = _int(m.get('instance')), _int(m.get('shortcut'))
+    instance = m.get('instance')
+    if type(instance) is not int and not (isinstance(instance, str) and re.fullmatch(r'[0-9]+', instance)):
+        return None
+    iid = _int(instance)
     if not iid:
         return None
+    shortcut = _int(m.get('shortcut'))
     m.update(instance=iid, shortcut=shortcut, game_id=game_id(shortcut) if shortcut else None,
              label=str(m.get('label') or m['package']), version=str(m.get('version') or ''))
     return m
@@ -1007,29 +1536,52 @@ def running_instances(strict=False):
     return found
 
 
-def list_apps():
-    out = ssh(f'for f in {APPS_DIR}/*/meta.json; do [ -f "$f" ] && cat "$f" && echo; echo "@@"; done 2>/dev/null || true')
+def _metadata_records(*, private_data, package=None):
+    """The library supports links. Private data requires a non-linked installation at every level."""
+    import frame_android_data
+    command = shlex.join(['python3', '-', 'metadata', package or '', 'private' if private_data else 'library'])
+    out = ssh(command, input=frame_android_data.REMOTE.read_text(encoding='utf-8'))
+    try:
+        records = json.loads(out)
+    except (ValueError, RecursionError):
+        raise FrameError('Could not read the Android app list. Check the connection and retry') from None
+    if not isinstance(records, list) or not all(isinstance(row, list) and len(row) == 2 and
+                                                isinstance(row[0], str) for row in records):
+        raise FrameError('Incomplete Android app list. Check the connection and retry')
+    return records
+
+
+def list_apps(issues=None):
+    """Supplying an issues list requests strict discovery for private backup or restore."""
+    records = _metadata_records(private_data=issues is not None)
     running = running_instances()
     apps = []
-    for chunk in out.split('@@'):
-        chunk = chunk.strip()
-        if not chunk:
+    for folder, text in records:
+        m = _parse_meta(text)
+        if not m or m['package'] != folder:
+            if issues is not None:
+                reason = ('App metadata does not match its folder. Check for duplicate installs' if m else
+                          'Cannot confirm the app and launcher instance. Check meta.json and instance.id, then retry')
+                issues.append({'folder': folder if _valid_pkg(folder) else None, 'reason': reason})
             continue
-        try:
-            m = _clean_meta(json.loads(chunk))
-        except ValueError:
-            continue
-        if m:
-            m['running'] = f"lepton-steamlaunch-{m['instance']}" in running
-            m['art_missing'] = art_missing(m)
-            apps.append(m)
+        m['running'] = f"lepton-steamlaunch-{m['instance']}" in running
+        m['art_missing'] = art_missing(m)
+        raw_custom = m.get('custom_artwork')
+        m['custom_artwork'] = [s for s in raw_custom if isinstance(s, str) and s in frame_artwork.SLOTS] if isinstance(raw_custom, list) else []
+        apps.append(m)
     return sorted(apps, key=lambda m: m['label'].lower())
 
 
-def _meta_or_fail(pkg):
+def _meta_or_fail(pkg, *, private_data=False):
     if not _valid_pkg(pkg):
         raise FrameError(f'bad package name {pkg!r}')
-    m = read_meta(pkg)
+    if private_data:
+        records = _metadata_records(private_data=True, package=pkg)
+        m = _parse_meta(records[0][1]) if len(records) == 1 and records[0][0] == pkg else None
+        if not m:
+            raise FrameError(f'Cannot safely identify {pkg}. Check the app installation and retry')
+    else:
+        m = read_meta(pkg)
     if not m:
         raise FrameError(f'{pkg} is not installed')
     return m
@@ -1070,9 +1622,16 @@ def _remove(pkg, keep_data):
             m['library_warnings'] = list(warnings) if isinstance(warnings, list) else []
         except (FrameError, ValueError, AttributeError) as e:
             m['library_warnings'] = [f'Steam shortcut not removed: {e}']
-    iid = int(m['instance'])
-    extra = '' if keep_data else f' {COMPAT}/{iid} {SHADERS}/{iid}'
-    ssh(f'rm -rf {APPS_DIR}/{pkg}{extra}')
+    directory = f'{APPS_DIR}/{pkg}'
+    still_locked = f'test {directory} -ef /proc/self/fd/9'
+    commands = ['set -e', f'test -d {directory}', f'exec 9< {directory}', 'flock -x 9']
+    if not keep_data:
+        iid = int(m['instance'])
+        for path in (f'{COMPAT}/{iid}', f'{SHADERS}/{iid}'):
+            commands.append(still_locked)
+            commands.append(f'rm -rf {path} 2>/dev/null || {{ {still_locked}; podman unshare rm -rf {path}; }}')
+    commands.extend([still_locked, f'rm -rf {directory}'])
+    ssh('; '.join(commands))
     return m
 
 

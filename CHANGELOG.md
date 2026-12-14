@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- After your headset first connects, the desktop app suggests what to do next:
+  install a game or app, send a file, or get help on Discord (or Report a
+  problem). It shows once, never on top of Set Up Connection, and not at all
+  if you've already installed something or sent a file. The Discord and
+  thank-you cards never share a launch with it.
+
+- A one-time thank-you in the desktop app on the fifth day you use it, asking
+  what you'd like to see or improve. Answer there and then, typed or spoken
+  (voice input turns speech into text on your computer; the first use downloads
+  a 44 MB speech model), or later with Report a problem or the feedback form.
+
+- The desktop app invites you to the Frame Control Discord and to star the
+  project on GitHub, once per version: after first-run setup (never on top of
+  the Setup Wizard or the privacy notice) and on the first launch after an
+  update, with a What's new link. Not now closes it for that version.
+
+- OBS guide, website guide and the app's **OBS setup** now say that Windows needs
+  Frame Control 0.4.67 or later for **Start OBS source**, and list checks for a
+  blank OBS source: the Sending status, Media Source settings, reopening the
+  source, an idle headset and the Window Capture method (OBS 33 names).
+
+- Link the new [Frame Control Discord](https://discord.gg/eq8VMhqGYw) for questions,
+  help and chat: **Help → Join the Discord** in the desktop app, Settings →
+  Privacy & updates and the Report a problem dialog in the app (desktop, iPhone
+  and Android), the website header, footer and feedback page, the README and
+  the GitHub new-issue page.
+
 - Let the exact managed Emuchievements plugin unload cleanly after its child IPC peer closes.
 
 - Add experimental NxNative games for Steam Frame: private user-added web

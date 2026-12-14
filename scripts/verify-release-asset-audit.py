@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Bind an independent installer audit report to the exact draft being published."""
+"""Bind an installer audit to a draft or recheck a published release's public files."""
 
 import json
 import re
 import runpy
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -12,17 +13,21 @@ INSTALLERS = runpy.run_path(str(Path(__file__).with_name('release-checksums.py')
 APPIMAGE_LAUNCH = 'HTTP 200; FrameControl/1; server stopped'
 
 
-def verify(report, release, tag):
+def verify(report, release, tag, *, published=False):
     if not isinstance(report, dict) or not isinstance(release, dict):
         raise ValueError('audit report or release is not an object')
     if not isinstance(tag, str) or not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?', tag):
         raise ValueError('release tag must look like v0.4.62')
     release_id = release.get('id')
     report_id = report.get('releaseId')
+    expected_draft = not published
     if (report.get('tag') != tag or type(release_id) is not int or release_id <= 0
             or type(report_id) is not int or report_id != release_id
-            or report.get('draftAtAudit') is not True or release.get('draft') is not True):
-        raise ValueError('audit report does not identify this exact draft and tag')
+            or report.get('draftAtAudit') is not expected_draft or release.get('draft') is not expected_draft):
+        raise ValueError('audit report does not identify this exact release, state and tag')
+    if published:
+        verify_published(report, release, tag)
+        return
     audited_tag = report.get('tagNameAtAudit')
     if audited_tag not in (tag, release.get('tag_name')) and not (
             isinstance(audited_tag, str) and audited_tag.startswith('untagged-')):
@@ -34,12 +39,16 @@ def verify(report, release, tag):
     if not isinstance(assets, list):
         raise ValueError('release assets are missing')
     by_name = {}
+    ids = set()
     for asset in assets:
         if not isinstance(asset, dict):
             raise ValueError('release assets have duplicate or invalid names')
         name = asset.get('name')
         if not isinstance(name, str) or not name or name in by_name:
             raise ValueError('release assets have duplicate or invalid names')
+        if type(asset.get('id')) is not int or asset['id'] <= 0 or asset['id'] in ids:
+            raise ValueError('release assets have duplicate or invalid IDs')
+        ids.add(asset['id'])
         by_name[name] = asset
     if set(by_name) - set(INSTALLERS) - {'SHA256SUMS', 'update.json'}:
         raise ValueError('release has assets outside the audited installer set')
@@ -50,6 +59,25 @@ def verify(report, release, tag):
             or report.get('sha256sumsSha256') != sums_digest[7:].lower()):
         raise ValueError('audited SHA256SUMS differs from the draft')
 
+    verify_installers(report, by_name, tag)
+
+
+def verify_published(report, release, tag):
+    if report.get('tagNameAtAudit') != tag or release.get('tag_name') != tag:
+        raise ValueError('published release tag differs from the audit')
+    audit = runpy.run_path(str(Path(__file__).with_name('audit-release-assets.py')))
+    try:
+        by_name, expected_sums = audit['validate_assets'](release)
+        verify_installers(report, by_name, tag)
+        with tempfile.TemporaryDirectory() as directory:
+            sums, manifest = audit['audit_metadata'](release, by_name, expected_sums, Path(directory))
+    except audit['AuditError'] as error:
+        raise ValueError(str(error)) from error
+    if report.get('sha256sumsSha256') != sums or report.get('updateManifest') != manifest:
+        raise ValueError('public SHA256SUMS or update.json differs from the audit')
+
+
+def verify_installers(report, by_name, tag):
     rows = report.get('assets')
     if not isinstance(rows, list) or len(rows) != len(INSTALLERS):
         raise ValueError('audit report must cover all ten installers')
@@ -66,7 +94,7 @@ def verify(report, release, tag):
                 or type(asset.get('size')) is not int or asset['size'] <= 0
                 or row.get('sha256') != digest[7:].lower()
                 or type(row.get('size')) is not int or row.get('size') != asset['size']):
-            raise ValueError(f'audited installer differs from draft: {name}')
+            raise ValueError(f'audited installer differs from release: {name}')
         if name.endswith('.dmg'):
             good = row.get('udifTrailer') == 'ok'
         elif name.endswith('.zip'):
@@ -89,12 +117,16 @@ def verify(report, release, tag):
 
 
 def main(argv):
+    published = argv[1:2] == ['--published']
+    if published:
+        argv = [argv[0], *argv[2:]]
     if len(argv) != 4:
-        raise ValueError('usage: verify-release-asset-audit.py REPORT.json RELEASE.json TAG')
+        raise ValueError('usage: verify-release-asset-audit.py [--published] REPORT.json RELEASE.json TAG')
     report = json.loads(Path(argv[1]).read_text(encoding='utf-8'))
     release = json.loads(Path(argv[2]).read_text(encoding='utf-8'))
-    verify(report, release, argv[3])
-    print(f'independent installer audit passed for {argv[3]} and draft {release["id"]}')
+    verify(report, release, argv[3], published=published)
+    kind = 'release' if published else 'draft'
+    print(f'independent installer audit passed for {argv[3]} and {kind} {release["id"]}')
 
 
 if __name__ == '__main__':

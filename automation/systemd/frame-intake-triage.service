@@ -1,0 +1,15 @@
+[Unit]
+Description=Frame Control intake triage: every source into one case queue (saphid/frame-control)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Services/frame-intake-triage
+ExecStart=/usr/bin/python3 %h/Services/frame-intake-triage/automation/intake_triage.py run
+UMask=0077
+# Up to 30 Opus 5.5 judgements per run; the next run picks up the rest.
+TimeoutStartSec=50min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+Nice=10

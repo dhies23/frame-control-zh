@@ -1,0 +1,267 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VR APKs and Quest Games in Lepton on Steam Frame · Frame Control</title>
+<meta name="description" content="How OpenXR Android apps and Meta Quest APKs run on Valve Steam Frame via Lepton and SteamVR, what stops Quest builds, automatic launcher and OpenXR 1.0 patching in Frame Control, and Steam library artwork.">
+<meta name="theme-color" content="#0e141b">
+<link rel="icon" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="VR APKs and Quest Games in Lepton on Steam Frame">
+<meta property="og:description" content="Run OpenXR Android apps and compatible Quest APKs on Valve Steam Frame with Frame Control’s automatic launcher patching, OpenXR 1.0 compatibility layer, and Steam library artwork.">
+<meta property="og:image" content="https://framecontrol.fun/img/og.jpg">
+<link rel="canonical" href="https://framecontrol.fun/guides/vr-apks/">
+<meta property="og:url" content="https://framecontrol.fun/guides/vr-apks/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/css/site.css?v=20261209-discord1">
+<script src="/js/site.js?v=20261207-guides1" defer></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <nav aria-label="Sections">
+      <a href="/#features">Features</a>
+      <a href="/#setup">Setup</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a href="/guides/" aria-current="true">Guides</a>
+      <a href="/feedback/">Feedback</a>
+    </nav>
+    <div class="end">
+      <a class="btn small ghost" href="https://github.com/saphid/frame-control">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+      <a class="btn small ghost discord" href="https://discord.gg/eq8VMhqGYw">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>
+        Discord
+      </a>
+      <a class="btn small coffee" data-kofi hidden href="#" target="_blank" rel="noopener">Support</a>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <div class="wrap">
+    <nav class="crumb" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/guides/">Guides</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">VR APKs in Lepton</span>
+    </nav>
+
+    <div class="guide-head">
+      <span class="kicker">Android &amp; Quest</span>
+      <h1>VR APKs and Quest games in Lepton</h1>
+      <p class="guide-lede">What it takes to run an immersive OpenXR Android app, including Meta Quest builds, on the Valve Steam Frame — and what Frame Control automates during install.</p>
+      <div class="guide-meta">
+        <span>Checked 2026-09-28 · SteamOS BUILD_ID 20260925.6191901 · Lepton v2.8.14 (rootfs v2.8.11) · SteamVR 2.18.1</span>
+        <a href="https://github.com/saphid/frame-control/blob/main/docs/vr-apks.md">Source doc on GitHub</a>
+      </div>
+    </div>
+
+    <div class="guide-layout">
+      <article class="prose">
+        <section id="how-vr-apks-reach-steamvr">
+          <h2>How a VR APK reaches SteamVR</h2>
+          <p>All points below were verified on SteamOS <code>BUILD_ID 20260925.6191901</code>, Lepton <code>v2.8.14</code> and SteamVR <code>2.18.1</code> unless marked <strong>inferred</strong>.</p>
+          <ul>
+            <li>Lepton ships a standard Khronos system runtime manifest, <code>/vendor/etc/openxr/1/active_runtime.json</code>, pointing at SteamVR’s Android client, <code>/data/steamvr/runtime/bin/androidarm64/vrclient.so</code> (the host’s <code>/opt/steamvr/bin/androidarm64/</code>, bind-mounted in).</li>
+            <li>An APK’s own Khronos-style <code>libopenxr_loader.so</code> tries the runtime brokers (<code>org.khronos.openxr.runtime_broker</code>, <code>…system_runtime_broker</code>), finds neither, then falls back to that manifest. Nothing in the APK has to change for discovery.</li>
+            <li>Install the APK without the flatscreen marker (<code>python3 ui/frame_android.py install app.apk --vr</code>). The marker only controls Lepton’s 2D Android surface; the app itself has to start an OpenXR session.</li>
+            <li>Lepton also loads Valve’s <code>XR_APILAYER_VALVE_fdm_injection</code> layer from <code>/vendor/etc/openxr/1/api_layers/implicit.d/</code>. Only layers in Valve’s own directories are picked up (<code>liblepton/vulkan_layers.sh</code>), so a third-party layer has to ship inside the APK.</li>
+          </ul>
+          <div class="callout ok">
+            <span class="callout-title">Verified unmodified APKs</span>
+            <ul>
+              <li><strong>Open Brush 2.32.29 (Quest APK from GitHub release, Unity OpenXR, Vulkan):</strong> works unmodified. Its manifest already has <code>LAUNCHER</code> next to <code>com.oculus.intent.category.VR</code>. Unity asked for OpenXR 1.1, got <code>XR_ERROR_API_VERSION_UNSUPPORTED</code>, retried with 1.0 and succeeded. SteamVR took it as the scene app, created Touch, simple-controller and Frame-controller bindings, and the session reached <code>XR_SESSION_STATE_FOCUSED</code>. A headset capture (<code>ui/frame_vrshot.py</code>, after waking the compositor and closing the dashboard) showed a dark sky over a mountain horizon; nobody wore the headset to confirm it was Open Brush’s scene or to try drawing.</li>
+              <li><strong>Khronos <code>hello_xr</code> (Vulkan, 1.1.63 release APK):</strong> works unmodified: <code>Instance RuntimeName=SteamVR/OpenXR RuntimeVersion=2.18.1</code>, 1728×1728 swapchains per eye, session <code>IDLE → READY → SYNCHRONIZED</code> (the headset was not being worn, so it did not reach <code>FOCUSED</code>).</li>
+            </ul>
+          </div>
+        </section>
+
+        <section id="steamvr-android-runtime">
+          <h2>What SteamVR’s Android runtime supports</h2>
+          <p>Verified from <code>vrclient.so</code>:</p>
+          <ul>
+            <li><strong>OpenXR 1.0 only.</strong> An app requesting <code>XR_API_VERSION_1_0</code> works; one requesting 1.1 (<code>XR_CURRENT_API_VERSION</code> in a 1.1 SDK) gets <code>XR_ERROR_API_VERSION_UNSUPPORTED</code> from the runtime.</li>
+            <li><strong>Supported extensions</strong> include <code>XR_KHR_opengl_es_enable</code>, <code>XR_KHR_vulkan_enable{,2}</code>, <code>XR_KHR_composition_layer_depth</code>, <code>XR_KHR_locate_spaces</code>, <code>XR_EXT_local_floor</code>, <code>XR_EXT_uuid</code>, <code>XR_EXT_palm_pose</code>, <code>XR_EXT_hand_tracking</code>, <code>XR_EXT_eye_gaze_interaction</code>, and these Meta ones: <code>XR_FB_display_refresh_rate</code>, <code>XR_FB_foveation{,_configuration,_vulkan}</code>, <code>XR_FB_space_warp</code>, <code>XR_FB_swapchain_update_state</code>, <code>XR_META_foveation_eye_tracked</code>, <code>XR_META_recommended_layer_resolution</code>, <code>XR_META_vulkan_swapchain_create_info</code>, <code>XR_META_performance_metrics</code>.</li>
+            <li><strong>Not present:</strong> <code>XR_FB_passthrough</code>, <code>XR_FB_hand_tracking_*</code>, <code>XR_FB_spatial_entity*</code>, <code>XR_FB_color_space</code>, <code>XR_KHR_android_thread_settings</code>, <code>XR_OCULUS_*</code>.</li>
+            <li><strong>Interaction profiles</strong> include <code>oculus/touch_controller</code>, <code>khr/simple_controller</code>, <code>valve/frame_controller</code> and the usual PC controllers. Valve documents Touch bindings as a working fallback on the Frame controllers.</li>
+          </ul>
+        </section>
+
+        <section id="what-stops-a-quest-apk">
+          <h2>What stops a Quest APK</h2>
+          <p>Verified with Wolvic 1.9 (<code>oculusvr</code> build):</p>
+          <ol>
+            <li><strong>Lepton won’t start it.</strong> Lepton’s <code>apk-info-extractor</code> only accepts an activity whose intent filter has <code>android.intent.action.MAIN</code> and <code>android.intent.category.LAUNCHER</code>. Quest apps use <code>com.oculus.intent.category.VR</code> instead, so Lepton logs <code>APP_ACTIVITY is empty</code> and exits. There is no override. Adding <code>LAUNCHER</code> to that intent filter and re-signing let Wolvic start.</li>
+            <li><strong>OpenXR 1.1.</strong> Wolvic’s Quest build then requested OpenXR 1.1 and aborted on <code>XR_ERROR_API_VERSION_UNSUPPORTED</code>. Unity’s OpenXR plugin retries with 1.0 (as seen in Open Brush), so this mostly affects native and non-Unity apps. <strong>Fix (inferred):</strong> an API layer inside the APK that asks the runtime for 1.0 and maps 1.1 core functions to the extensions the runtime supports (<code>XR_KHR_locate_spaces</code>, <code>XR_EXT_local_floor</code>, <code>XR_EXT_uuid</code>, <code>XR_EXT_palm_pose</code>).</li>
+            <li><strong>Lepton’s missing clipboard service</strong> still applies to VR apps. The Godot XR Tools demo’s Quest build (itch.io) dies in <code>Godot.&lt;init&gt;</code> casting the null clipboard service to <code>ClipboardManager</code>, before any OpenXR call. See the clipboard table in <a href="https://github.com/saphid/frame-control/blob/main/docs/apks.md">apks.md</a>.</li>
+            <li><strong>Not yet reached:</strong> required Meta-only extensions (each app differs), swapchain formats (the Lynx Wolvic build needed <code>GL_SRGB8_ALPHA8</code>), and Meta platform services.</li>
+          </ol>
+          <p>The loader itself was never the problem: Wolvic’s Quest <code>libopenxr_loader.so</code> is a Khronos-style loader and found SteamVR through <code>/vendor</code>.</p>
+        </section>
+
+        <section id="frame-control-automation">
+          <h2>What Frame Control does for you</h2>
+          <p>APK uploads in the desktop app and <code>python3 ui/frame_android.py install app.apk</code> automatically detect VR manifest categories, Samsung’s <code>vr_only</code> flag and the arm64 OpenXR loader. VR apps default to immersive mode without the flatscreen marker (override with the upload selector or CLI <code>--flat</code> / <code>--vr</code>). Compatibility notes flag legacy VrApi, Meta platform SDK and OpenXR libraries.</p>
+
+          <h3>Automatic launcher patching and signing</h3>
+          <p>Lepton only starts an <code>&lt;activity&gt;</code> whose <code>MAIN</code> intent filter has <code>LAUNCHER</code>; it ignores <code>&lt;activity-alias&gt;</code> (where Godot 4 exports place <code>LAUNCHER</code>). When no real activity qualifies, Frame Control adds <code>LAUNCHER</code> to the VR activity’s <code>MAIN</code> filter or to the activity targeted by the launcher alias, then repacks and v2-signs the APK locally before copying it. <code>meta.json</code> records <code>"patched": ["launcher"]</code>. Unchanged ZIP members keep their compressed bytes and stored libraries stay aligned to 16 KiB.</p>
+          <p>The RSA signing identity lives in Frame Control’s per-user app-data directory as <code>apk-signing-key.json</code> (mode <code>0600</code>). Keep this key to preserve the signer on subsequent patched updates. A re-signed APK cannot update an installation signed by its original publisher, and Android treats it as a different signer for signature checks.</p>
+
+          <h3>Bundled OpenXR 1.0 compatibility layer</h3>
+          <p>VR apps with an arm64 OpenXR loader also receive the OpenXR compatibility layer (<a href="https://github.com/saphid/frame-control/blob/main/frame/openxr-compat/README.md">frame/openxr-compat</a>): an implicit API layer placed in <code>assets/openxr/1/api_layers/implicit.d/</code>, picked up by the app’s loader alongside Valve’s layer. It:</p>
+          <ul>
+            <li>Asks SteamVR for OpenXR 1.0 when the app requests 1.1 and enables the extensions that became 1.1 core.</li>
+            <li>Maps <code>xrLocateSpaces</code> to <code>xrLocateSpacesKHR</code> and <code>grip_surface</code> to <code>palm_ext</code>.</li>
+            <li>Drops 1.1 controller profiles SteamVR does not know.</li>
+            <li>Stubs <code>XR_KHR_android_thread_settings</code> and <code>XR_OCULUS_android_session_state_enable</code>.</li>
+            <li>Keeps the current refresh rate when SteamVR refuses a requested one.</li>
+          </ul>
+          <p><code>meta.json</code> records <code>"patched": ["openxr-compat"]</code>. Skip it with <code>install … --no-xr-compat</code>; decisions log to logcat under <code>FrameXrCompat</code>. If a copy of Frame Control is missing the layer library, VR apps install without it and say so (OpenXR 1.0 apps still run). Release builds fail to package without it (<code>app/build/check-resources.js</code>).</p>
+
+          <div class="callout ok">
+            <span class="callout-title">Verified on the headset with patching (2026-09-28)</span>
+            <ul>
+              <li><strong>Wolvic 1.9 (Quest build), installed as downloaded:</strong> Frame Control added <code>LAUNCHER</code> and the layer. OpenXR 1.1.48 was negotiated as 1.0.63, the instance and session were created, and a refused 144 Hz request stayed at the current rate. The session reached <code>SYNCHRONIZED</code>; Wolvic’s Gecko engine then hit a null SIGSEGV (the same crash seen on its Lynx build), which is Wolvic’s own bug, not OpenXR’s.</li>
+              <li><strong>Open Brush (Quest build), with the layer:</strong> 1.1.54 → 1.0.63, thread settings stub active, <code>bytedance/pico4_controller</code> bindings dropped, and the session reached <code>FOCUSED</code>, the same as without the layer.</li>
+            </ul>
+          </div>
+
+          <h3>Inspect or patch locally (offline)</h3>
+          <pre><code>python3 ui/frame_android.py info app.apk
+python3 ui/frame_android.py patch app.apk patched.apk
+python3 ui/frame_android.py patch app.apk patched.apk --add assets/openxr/1/api_layers/implicit.d/X.json=X.json --add lib/arm64-v8a/libX.so=libX.so</code></pre>
+          <p>The standalone <code>patch</code> command fixes Lepton’s launch-category requirement. It does not supply an OpenXR 1.1 translation layer, Meta services or a VrApi implementation.</p>
+        </section>
+
+        <section id="steam-library-and-artwork">
+          <h2>In the Steam library and artwork</h2>
+          <p>Every successful APK install — CLI (including <code>scripts/install-apk.sh</code>), upload, catalogue, version finder, web download and source modules calling <code>frame_android.install</code> — goes through the same mandatory artwork writer (native Linux/Windows sideloads also use it). A new shortcut is rolled back if artwork fails so installs never leave a blank tile.</p>
+          <ul>
+            <li><strong>Artwork preference:</strong> <strong>SteamGridDB → source images → generated fallback</strong>. Set an optional free key in <strong>Settings → Library artwork</strong> or <code>STEAMGRIDDB_API_KEY</code> (<code>FRAME_STEAMGRIDDB_API_KEY</code> also works; env overrides saved key). Saved keys stay in host app data, mode <code>0600</code> on POSIX, and are never returned by the settings API or copied to the headset. Without a key, no provider calls or warnings occur.</li>
+            <li><strong>Image sizing &amp; format:</strong> Fitted to 600×900 portrait, 920×430 wide, 3840×1240 hero, 1280×480 logo and 256×256 icon. Photo-based portrait, wide and hero slots are saved as JPEG to stay under Steam’s 12 MiB per-slot limit; explicit logos keep transparency. Generated fallback art uses the APK icon (or a typographic monogram), dominant-colour gradient and Steam’s Chromium canvas with Motiva Sans.</li>
+            <li><strong>Collections &amp; notes:</strong> Android apps join <strong>Android</strong> (immersive apps also <strong>Android VR</strong>); native sideloads join <strong>Sideloaded</strong>, preserving existing collections. A managed <strong>Installation details</strong> note records package, version and source while preserving other notes.</li>
+            <li><strong>Process lifecycle &amp; SteamVR identity:</strong> The supervised launcher stops its Lepton container and child process group on exit or Steam Stop (<code>TerminateApp</code>), prevents duplicate launches, and uses <code>LEPTON_ENV_SteamAppId</code> so SteamVR associates the scene with the actual shortcut ID rather than an artwork-less tile.</li>
+          </ul>
+
+          <h3>Backfill artwork on existing installs</h3>
+          <pre><code>python3 ui/frame_android.py refresh-art org.godotengine.open_saber_plus
+python3 ui/frame_android.py refresh-art --all
+python3 ui/frame_titles.py refresh-art --all</code></pre>
+          <p>You can also refresh both apps and devkit titles from Frame Control’s Settings panel (or via <code>POST /api/android</code> and <code>POST /api/titles</code>). Entries marked <code>art_pending</code> (installed while Steam was not running) backfill missing slots automatically once Steam is running, without overwriting user-set art.</p>
+          <p><strong>Verified on build 20260925.6191901, SteamVR 2.18.1 (2026-09-28):</strong> Open Saber Plus and SuperTux artwork backfilled to exact Steam dimensions; Open Saber launched via Steam Play, stayed alive and tracked under <code>steam.app.3346865537</code> without a blank Resume tile, and stopped cleanly on Steam Stop. SuperTux crashed in SDL during activity creation because Lepton lacks <code>ClipboardManager</code> (container cleaned up after ~17 s). Authenticated SteamGridDB, Windows/Linux packaged builds and the sibling source-search endpoint remained unverified in that pass.</p>
+        </section>
+
+        <section id="out-of-scope">
+          <h2>Out of scope</h2>
+          <div class="callout warn">
+            <span class="callout-title">Meta entitlement &amp; legacy VrApi</span>
+            <ul>
+              <li><strong>Meta entitlement (<code>libovrplatformloader.so</code>):</strong> Apps that call the Oculus Platform SDK to check Quest store licences require Meta’s services. Frame Control does not work around that — no patching, no stub libraries, no OVRPort or FramePort. Because linking the SDK does not always mean an app enforces the check, <a href="https://github.com/saphid/frame-control/blob/main/docs/quest-import.md">Import from my Quest</a> and <a href="https://github.com/saphid/frame-control/blob/main/docs/meta-library.md">My Meta library</a> install these with a warning: they may quit, hang, or run without online features.</li>
+              <li><strong>VrApi-era apps (<code>libvrapi.so</code>, pre-OpenXR):</strong> Need an API translator rather than a patch. They install with a warning that they may not run (some OpenXR games ship <code>libvrapi.so</code> without depending on it).</li>
+            </ul>
+          </div>
+        </section>
+
+        <aside class="dl-cta wide" aria-label="Download Frame Control">
+          <div class="dl-cta-top">
+            <h2>Install VR APKs with Frame Control</h2>
+            <span class="os-badge" data-os-badge hidden></span>
+          </div>
+          <p>Drop any APK onto Frame Control to detect VR mode, patch Lepton’s launcher category and OpenXR 1.0 layer, and add Steam library artwork automatically.</p>
+          <div class="dl-cta-actions">
+            <a class="btn primary" data-download-cta href="/#download">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+              <span data-label>Choose your computer’s download</span>
+            </a>
+            <div class="dl-platforms" aria-label="Downloads by platform">
+              <a href="/#download-mac" data-os-link="mac">macOS</a>
+              <a href="/#download-windows" data-os-link="windows">Windows</a>
+              <a href="/#download-linux" data-os-link="linux">Linux</a>
+              <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+            </div>
+          </div>
+          <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>Free, open-source · MIT licence</p>
+        </aside>
+
+        <section class="related-guides" aria-label="More Steam Frame guides">
+          <h2>More Steam Frame guides</h2>
+          <div class="related-list">
+            <a href="/guides/webxr-chromium/">
+              <strong>WebXR in Chromium</strong>
+              <span>Run immersive VR180/360 web players via SteamVR OpenXR</span>
+            </a>
+            <a href="/guides/obs-headset-source/">
+              <strong>Headset view in OBS</strong>
+              <span>Stream SteamVR mirror and audio to OBS on Linux or macOS</span>
+            </a>
+            <a href="/guides/tailscale/">
+              <strong>Tailscale on the Frame</strong>
+              <span>Userspace remote SSH and tailnet port exposure notes</span>
+            </a>
+          </div>
+        </section>
+      </article>
+
+      <aside class="guide-side">
+        <nav class="toc" aria-label="On this page">
+          <h2>On this page</h2>
+          <ul>
+            <li><a href="#how-vr-apks-reach-steamvr">How a VR APK reaches SteamVR</a></li>
+            <li><a href="#steamvr-android-runtime">SteamVR Android runtime</a></li>
+            <li><a href="#what-stops-a-quest-apk">What stops a Quest APK</a></li>
+            <li><a href="#frame-control-automation">What Frame Control does</a></li>
+            <li><a href="#steam-library-and-artwork">Steam library &amp; artwork</a></li>
+            <li><a href="#out-of-scope">Out of scope</a></li>
+          </ul>
+        </nav>
+
+        <div class="dl-cta">
+          <div class="dl-cta-top">
+            <h2>Download Frame Control</h2>
+            <span class="os-badge" data-os-badge hidden></span>
+          </div>
+          <p>Automatic VR APK launcher patching, OpenXR 1.0 layer injection, and Steam library artwork.</p>
+          <a class="btn primary" data-download-cta href="/#download">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+            <span data-label>Choose your computer’s download</span>
+          </a>
+          <div class="dl-platforms" aria-label="Downloads by platform">
+            <a href="/#download-mac" data-os-link="mac">macOS</a>
+            <a href="/#download-windows" data-os-link="windows">Windows</a>
+            <a href="/#download-linux" data-os-link="linux">Linux</a>
+            <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+          </div>
+          <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>MIT licence</p>
+        </div>
+      </aside>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <div class="cols">
+      <a href="/guides/">Guides</a>
+      <a href="https://github.com/saphid/frame-control">GitHub</a>
+      <a href="https://discord.gg/eq8VMhqGYw">Discord</a>
+      <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/docs/frame-control.md">Docs</a>
+      <a href="/feedback/">Feedback</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="/privacy/">Privacy</a>
+    </div>
+    <p class="legal">© <span data-year>2026</span> saphid · MIT licence. Unofficial and not affiliated with or endorsed by Valve. Steam, Steam Frame and SteamVR are trademarks of Valve Corporation.</p>
+  </div>
+</footer>
+</body>
+</html>

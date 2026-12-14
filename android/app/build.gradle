@@ -55,7 +55,7 @@ tasks.register('packFrameBundle') {
 }
 tasks.configureEach { task ->
     if ((task.name.startsWith('merge') && task.name.endsWith('Assets')) ||
-            task.name.toLowerCase().contains('lintvital')) {
+            task.name.toLowerCase().contains('lint')) {
         task.dependsOn tasks.named('packFrameBundle')
     }
 }

@@ -2,6 +2,8 @@
 import sandbox  # noqa: F401
 import hashlib
 import importlib.util
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 
@@ -12,6 +14,15 @@ spec.loader.exec_module(module)
 
 
 class Checksums(unittest.TestCase):
+    def test_unicode_in_release_notes_is_not_a_json_record_boundary(self):
+        releases = ('{"tag_name":"v9.8.6","body":"old\u0085notes\u2028here\u2029"}\n'
+                    '{"tag_name":"v9.8.7","id":42,"draft":true}\n')
+        for args in (("--id",), ("--draft-id", "required")):
+            result = subprocess.run([sys.executable, str(SCRIPT), "--tag", "v9.8.7", *args],
+                                    input=releases.encode(), capture_output=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.strip(), b"42")
+
     def test_complete_list_matches_bytes(self):
         assets = []
         for i, name in enumerate(module.INSTALLERS):

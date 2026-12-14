@@ -13,13 +13,72 @@ import frame_apk
 import frame_android as android
 import frame_quest as quest
 
-OBB = re.compile(r'(main|patch)\.[0-9]+\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\.obb')
+OBB = re.compile(r'(main|patch)\.([0-9]+)\.([A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)+)\.obb')
 
 ARCHIVES = {'.xapk', '.apks', '.apkm'}
+BUNDLE_EXTENSIONS = ARCHIVES | {'.zip'}
+PC_ARCHIVE_EXTS = {'.exe', '.msi', '.dll', '.appimage', '.bat', '.cmd', '.com', '.dmg', '.pkg', '.deb', '.rpm'}
 MAX_BYTES = 16 * 1024**3
 MAX_FILES = 4096
 METADATA = {'manifest.json', 'info.json', 'icon.png', 'toc.pb', 'meta.sai_v1.json', 'meta.sai_v2.json'}
 WINDOWS_DEVICE = re.compile(r'(?:CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])(?:\..*)?', re.I)
+
+
+def _parse_obb(filename):
+    """(kind, version_code, package) for a standard Android OBB filename, else None."""
+    match = OBB.fullmatch(filename)
+    if not match:
+        return None
+    return match.group(1), int(match.group(2)), match.group(3)
+
+
+def is_android_zip(path):
+    """True when path is a readable ZIP archive containing Android APK/OBB payloads and no PC binaries."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            members = archive.infolist()
+            if len(members) > MAX_FILES:
+                return False
+            has_android = False
+            for member in members:
+                if member.is_dir() or _finder_metadata(member.filename):
+                    continue
+                low = member.filename.lower()
+                if any(low.endswith(ext) for ext in PC_ARCHIVE_EXTS):
+                    return False
+                if low.endswith(('.apk', '.obb')):
+                    has_android = True
+            return has_android
+    except (OSError, zipfile.BadZipFile, struct.error, EOFError, RuntimeError, ValueError, zlib.error):
+        return False
+
+
+def is_bundle(path):
+    """True for explicit Android bundle extensions (.xapk/.apks/.apkm) or detected Android .zip bundles."""
+    suffix = Path(path).suffix.lower()
+    if suffix in ARCHIVES:
+        return True
+    return suffix == '.zip' and is_android_zip(path)
+
+
+def folder_has_android(path):
+    """True when folder contains .apk/.obb files directly or in standard OBB subfolders."""
+    root = Path(path)
+    if not root.is_dir():
+        return False
+    for child in root.iterdir():
+        if child.suffix.lower() in ('.apk', '.obb'):
+            return True
+    for candidate in (root / 'Android' / 'obb', root / 'obb'):
+        if candidate.is_dir():
+            for sub in candidate.iterdir():
+                if sub.is_dir() and any(p.suffix.lower() == '.obb' for p in sub.iterdir()):
+                    return True
+    for child in root.iterdir():
+        if child.is_dir() and android.PKG_RE.fullmatch(child.name):
+            if any(p.suffix.lower() == '.obb' for p in child.iterdir()):
+                return True
+    return False
 
 
 def _finder_metadata(name):
@@ -59,12 +118,26 @@ def _kind(name):
     if name.lower().endswith('.apk'):
         return 'apk', None, None
     if name.lower().endswith('.obb'):
-        match = OBB.fullmatch(parts[-1])
-        if not match or not (len(parts) == 1 or
-                len(parts) == 2 and parts[0] == match[2] or
-                len(parts) == 4 and parts[:2] == ('Android', 'obb') and parts[2] == match[2]):
-            raise android.FrameError('OBB needs its standard main/patch.<version>.<package>.obb name and Android/obb/<package> location')
-        return 'obb', match[2], None
+        parsed = _parse_obb(parts[-1])
+        if not parsed:
+            raise android.FrameError(
+                f"Malformed OBB filename '{parts[-1]}' in Android bundle. "
+                'OBB needs its standard main/patch.<version>.<package>.obb name and Android/obb/<package> location.'
+            )
+        _, _, obb_pkg = parsed
+        valid_layout = (
+            len(parts) == 1
+            or (len(parts) == 2 and parts[0] == obb_pkg)
+            or (len(parts) == 3 and parts[0] == 'obb' and parts[1] == obb_pkg)
+            or (len(parts) == 4 and parts[:2] == ('Android', 'obb') and parts[2] == obb_pkg)
+        )
+        if not valid_layout:
+            raise android.FrameError(
+                f"OBB '{name}' does not match its package folder for {obb_pkg}. "
+                f'Place it at Android/obb/{obb_pkg}/{parts[-1]} (standard main/patch.<version>.<package>.obb name '
+                'and Android/obb/<package> location).'
+            )
+        return 'obb', obb_pkg, None
     if (len(parts) == 1 and name in METADATA) or name.lower().endswith('.apk.idsig'):
         return 'metadata', None, None
     raise android.FrameError('Unsupported Android bundle file: ' + name + '; no files were installed')
@@ -132,7 +205,9 @@ def unpack_bundle(path, root):
         raise android.FrameError('Could not read Android bundle: ' + str(error)) from error
     paths = [str(local) for local, _, _, _ in entries]
     if not any(Path(p).suffix.lower() == '.apk' for p in paths):
-        raise android.FrameError('Android bundles must contain a base APK and optional supported splits or OBB files.')
+        raise android.FrameError(
+            'Missing base APK: Android bundles must contain a base APK and optional supported splits or OBB files.'
+        )
     return paths
 
 
@@ -162,13 +237,64 @@ def _check_standalone(path):
             elements = frame_apk.manifest_elements(
                 frame_apk._read(archive, 'AndroidManifest.xml', frame_apk.MAX_MANIFEST))
         if any((tag == 'manifest' and attrs.get('split', (None, None, None))[2]) or
-               (tag == 'application' and attrs.get('isSplitRequired', (None, 0, None))[1])
+               (tag == 'manifest' and attrs.get('requiredSplitTypes', (None, None, None))[2]) or
+               (tag == 'application' and frame_apk._manifest_bool(attrs.get('isSplitRequired'), False))
                for tag, attrs in elements):
-            raise android.FrameError('This backup needs split APKs. This importer accepts only a standalone APK; '
-                                     'use the documented Quest/CLI split workflow for supported library/asset splits.')
+            raise android.FrameError('This backup needs split APKs. Include the matching arm64-v8a/asset split APKs '
+                                     'alongside the base APK (or download a standalone/universal arm64-v8a APK).')
     except (zipfile.BadZipFile, frame_apk.ApkError, OSError, UnicodeError,
             ValueError, RuntimeError, EOFError, zlib.error, struct.error, IndexError) as error:
         raise android.FrameError('Could not read APK manifest: ' + str(error)) from error
+
+
+def _collect_folder(folder):
+    """Collect .apk and .obb files from folder and standard nested OBB folders."""
+    found = []
+    for p in sorted(folder.iterdir()):
+        if p.suffix.lower() in ('.apk', '.obb'):
+            found.append(p)
+    for obb_root in (folder / 'Android' / 'obb', folder / 'obb'):
+        if obb_root.is_dir():
+            for child in sorted(obb_root.iterdir()):
+                if child.is_dir():
+                    found.extend(p for p in sorted(child.iterdir()) if p.suffix.lower() == '.obb')
+                elif child.suffix.lower() == '.obb':
+                    found.append(child)
+    for child in sorted(folder.iterdir()):
+        if child.is_dir() and android.PKG_RE.fullmatch(child.name):
+            found.extend(p for p in sorted(child.iterdir()) if p.suffix.lower() == '.obb')
+    return found
+
+
+def _discover_sibling_obbs(apk, pkg, existing):
+    """Discover matching .obb files beside apk or in standard sibling OBB folders."""
+    discovered = []
+    seen = set(existing)
+    siblings = sorted(apk.parent.iterdir())
+    for p in siblings:
+        parsed = _parse_obb(p.name)
+        if p not in seen and parsed and parsed[2] == pkg:
+            discovered.append(p)
+            seen.add(p)
+    for obb_dir in (apk.parent / pkg, apk.parent / 'obb' / pkg, apk.parent / 'Android' / 'obb' / pkg):
+        if obb_dir.is_dir():
+            for p in sorted(obb_dir.iterdir()):
+                parsed = _parse_obb(p.name)
+                if p not in seen and parsed and parsed[2] == pkg:
+                    discovered.append(p)
+                    seen.add(p)
+    return discovered
+
+
+def _check_obb_folder_match(path, obb_pkg, nested_pkg_dirs=()):
+    """Refuse an OBB located inside an obb/<other_package> or nested <other_package> folder."""
+    parent = path.parent.name
+    grandparent = path.parent.parent.name.lower() if path.parent.parent else ''
+    if parent != obb_pkg and (grandparent == 'obb' or path.parent in nested_pkg_dirs):
+        raise android.FrameError(
+            f'{path.name} is inside folder {parent}/, which does not match its package {obb_pkg}. '
+            f'Move it into Android/obb/{obb_pkg}/ or alongside the APK.'
+        )
 
 
 def _regular_stat(path):
@@ -184,7 +310,7 @@ def inspect(paths, discover=False):
     sibling OBBs; browser uploads include only files explicitly selected by the user."""
     if not isinstance(paths, list) or not paths or len(paths) > 100:
         raise android.FrameError('Choose one game APK and its .obb game-data files together.')
-    files = []
+    files, nested_pkg_dirs = [], set()
     for value in paths:
         if not isinstance(value, (str, Path)) or (isinstance(value, str) and not value.strip()):
             raise android.FrameError('Choose one game APK and its .obb game-data files together.')
@@ -194,7 +320,11 @@ def inspect(paths, discover=False):
             path = Path(value).expanduser().absolute()
             is_dir = path.is_dir()
             if is_dir:
-                files.extend(p for p in sorted(path.iterdir()) if p.suffix.lower() in ('.apk', '.obb'))
+                collected = _collect_folder(path)
+                for p in collected:
+                    if p.suffix.lower() == '.obb' and p.parent != path and android.PKG_RE.fullmatch(p.parent.name):
+                        nested_pkg_dirs.add(p.parent)
+                files.extend(collected)
             else:
                 files.append(path)
         except (OSError, ValueError, RuntimeError) as error:
@@ -204,6 +334,12 @@ def inspect(paths, discover=False):
         raise android.FrameError('No Android backup found. Choose a folder containing one APK and its game data.')
     stats = {}
     for path in files:
+        if path.suffix.lower() == '.aab':
+            raise android.FrameError(
+                f'{path.name} is an Android App Bundle (.aab) publishing archive, not an installable APK. '
+                'Build or download a standalone/universal arm64-v8a .apk (or .xapk/.apks/.apkm bundle with '
+                'an arm64-v8a split) instead.'
+            )
         st = _regular_stat(path)
         if path.suffix.lower() not in ('.apk', '.obb') or st is None or st.st_size == 0:
             raise android.FrameError(f'{path.name}: choose a nonempty APK or .obb game-data file.')
@@ -213,8 +349,18 @@ def inspect(paths, discover=False):
     if apks:
         identities = [(p, *_apk_identity(p)) for p in apks]
         bases = [p for p, _, split, _ in identities if not split]
-        if len(bases) != 1:
-            raise android.FrameError('Choose one game at a time: exactly one base APK is required.')
+        if len(bases) == 0:
+            names_list = ', '.join(p.name for p in apks[:5])
+            raise android.FrameError(
+                f'Missing base APK: only split APK(s) were found ({names_list}). '
+                'Include the base APK alongside its splits (exactly one base APK is required).'
+            )
+        if len(bases) > 1:
+            names_list = ', '.join(p.name for p in bases[:5])
+            raise android.FrameError(
+                f'Choose one game at a time: found {len(bases)} base APKs ({names_list}), '
+                'but exactly one base APK is required.'
+            )
         apk = bases[0]
         package, version = next((pkg, code) for p, pkg, _, code in identities if p == apk)
         split_names = set()
@@ -227,33 +373,59 @@ def inspect(paths, discover=False):
                 raise android.FrameError('Split APK version cannot be verified against the base APK.')
             split_names.add(split)
             splits.append(path)
+    split_extra_bytes = 0
     if apk:
         if not splits:
             _check_standalone(apk)
         info = android.apk_info(str(apk))
         if not splits:
             try:
-                android.check_installable(info)
+                android.check_installable(info, has_splits=False)
             except android.FrameError as error:
                 error.apk = {'package': info['package'], 'version_code': info.get('version_code'),
                              'blocker': str(error)}
                 raise
-        if splits:
+        else:
             added = android.split_entries(str(apk), [str(p) for p in splits])
-            if any(name.startswith('lib/') and not name.startswith('lib/arm64-v8a/') for name in added):
-                raise android.FrameError('This split set includes native libraries for another device. '
-                                         'Choose only the arm64-v8a split for the Frame.')
-        checked = quest.inspect(info['package'], str(apk), [str(p) for p in splits])
+            split_extra_bytes = sum(size for _, _, size in added.values())
+            split_abis = sorted({name.split('/')[1] for name in added if name.startswith('lib/') and name.count('/') >= 2})
+            bad_abis = [abi for abi in split_abis if abi != 'arm64-v8a']
+            all_abis = sorted(set(info.get('abis') or []) | set(split_abis))
+            if bad_abis:
+                if 'arm64-v8a' not in all_abis:
+                    err = android.FrameError(
+                        f"This split set only includes native libraries for another device ({', '.join(bad_abis)}), "
+                        'with no arm64-v8a build; Lepton is 64-bit ARM only. '
+                        'Download the arm64-v8a split variant for the Frame instead.'
+                    )
+                    err.apk = {'package': info['package'], 'version_code': info.get('version_code'),
+                               'blocker': str(err)}
+                    raise err
+                raise android.FrameError(
+                    f"This split set includes native libraries for another device ({', '.join(bad_abis)}). "
+                    'Choose only the arm64-v8a split for the Frame.'
+                )
+            try:
+                android.check_installable(dict(info, abis=all_abis), has_splits=True)
+            except android.FrameError as error:
+                error.apk = {'package': info['package'], 'version_code': info.get('version_code'),
+                             'blocker': str(error)}
+                raise
+        checked = quest.inspect(info['package'], str(apk), [str(p) for p in splits], info=info)
         pkg = checked['package']
         if discover and len(files) == 1:
             try:
-                siblings = sorted(apk.parent.iterdir())
+                files.extend(_discover_sibling_obbs(apk, pkg, files))
             except OSError as error:
                 raise android.FrameError(f'Could not read {apk.parent.name or str(apk.parent)}: {error}') from error
-            files.extend(p for p in siblings
-                         if p not in files and OBB.fullmatch(p.name) and OBB.fullmatch(p.name)[2] == pkg)
     else:
-        packages = {OBB.fullmatch(p.name)[2] for p in files if OBB.fullmatch(p.name)}
+        malformed = [p for p in files if _parse_obb(p.name) is None]
+        if malformed:
+            raise android.FrameError(
+                f"Malformed OBB filename '{malformed[0].name}'. "
+                'OBB files must be named main.<version>.<package>.obb or patch.<version>.<package>.obb.'
+            )
+        packages = {_parse_obb(p.name)[2] for p in files}
         if len(packages) != 1:
             raise android.FrameError('Choose the APK and game-data files for one game together.')
         pkg = packages.pop()
@@ -273,27 +445,78 @@ def inspect(paths, discover=False):
         raise android.FrameError('Choose one APK and at most 99 game-data files.')
     if obb and checked['version_code'] is None:
         raise android.FrameError('The APK has no readable version code, so its game-data target cannot be checked.')
-    names = set()
+    names, seen_obb_kinds = set(), {}
+    ver_hint = checked['version_code'] if checked['version_code'] is not None else '<version>'
     for path in obb:
-        match = OBB.fullmatch(path.name)
-        if not match or match[2] != pkg:
-            raise android.FrameError(f'{path.name} does not belong to {checked["label"]}. Choose matching game data.')
+        parsed = _parse_obb(path.name)
+        if not parsed:
+            raise android.FrameError(
+                f"Malformed OBB filename '{path.name}' (does not belong to {checked['label']}). "
+                f'OBB files must be named main.<version>.<package>.obb or patch.<version>.<package>.obb '
+                f'(for example, main.{ver_hint}.{pkg}.obb).'
+            )
+        obb_kind, obb_ver, obb_pkg = parsed
+        if obb_pkg != pkg:
+            raise android.FrameError(
+                f'{path.name} is for package {obb_pkg}, so it does not belong to {checked["label"]} ({pkg}). '
+                f'Choose matching game data (main.<version>.{pkg}.obb or patch.<version>.{pkg}.obb).'
+            )
+        _check_obb_folder_match(path, obb_pkg, nested_pkg_dirs)
         st = stats.get(path) or _regular_stat(path)
         if st is None or not st.st_size or path.name in names:
             raise android.FrameError(f'{path.name}: game-data files must be nonempty and have unique names.')
         stats[path] = st
         names.add(path.name)
-    return {'apk': apk, 'splits': splits, 'obb': obb, 'checked': checked,
+        if checked['version_code'] is not None and obb_ver > checked['version_code']:
+            checked['warnings'].append(
+                f'{path.name} is for version code {obb_ver}, which is newer than {checked["label"]}\'s APK '
+                f'(version code {checked["version_code"]}); the game may ignore it unless the matching APK version is installed.'
+            )
+        if obb_kind in seen_obb_kinds:
+            checked['warnings'].append(
+                f'Multiple {obb_kind} OBB files were included ({seen_obb_kinds[obb_kind]} and {path.name}); '
+                'Android games normally use only one main and one patch OBB.'
+            )
+        else:
+            seen_obb_kinds[obb_kind] = path.name
+    apk_bytes = (stats[apk].st_size + split_extra_bytes) if apk else 0
+    obb_bytes = sum(stats[p].st_size for p in obb)
+    payload_bytes = apk_bytes + obb_bytes
+    headroom_bytes = android.headset_space_headroom(payload_bytes)
+    space = {
+        'apk_bytes': apk_bytes,
+        'obb_bytes': obb_bytes,
+        'payload_bytes': payload_bytes,
+        'headroom_bytes': headroom_bytes,
+        'required_bytes': android.headset_space_required(apk_bytes=apk_bytes, obb_bytes=obb_bytes),
+    }
+    return {'apk': apk, 'splits': splits, 'obb': obb, 'checked': checked, 'space': space,
             'signatures': {str(p): (stats[p].st_size, stats[p].st_mtime_ns) for p in [*apks, *obb]}}
 
 
 def public(plan):
     checked = plan['checked']
     signatures = plan['signatures']
+    space = plan.get('space') or {}
     return {**checked, 'apk': plan['apk'].name if plan['apk'] else None,
             'splits': [p.name for p in plan['splits']],
             'obb': [{'name': p.name, 'size': signatures[str(p)][0]} for p in plan['obb']],
-            'size': sum(size for size, _ in signatures.values())}
+            'size': sum(size for size, _ in signatures.values()),
+            'required_bytes': space.get('required_bytes', 0)}
+
+
+def _plan_payload_bytes(plan):
+    space = plan.get('space')
+    if isinstance(space, dict) and 'apk_bytes' in space and 'obb_bytes' in space:
+        return int(space['apk_bytes']), int(space['obb_bytes'])
+    signatures = plan.get('signatures') or {}
+    apk_bytes = 0
+    if plan.get('apk'):
+        apk_bytes = signatures.get(str(plan['apk']), (0, 0))[0]
+        if plan.get('splits'):
+            apk_bytes += android.split_size([str(p) for p in plan['splits']])
+    obb_bytes = sum(signatures.get(str(p), (0, 0))[0] for p in plan.get('obb') or [])
+    return apk_bytes, obb_bytes
 
 
 def install(plan, display='auto', progress=None):
@@ -308,17 +531,22 @@ def install(plan, display='auto', progress=None):
             raise android.FrameError('The backup changed after it was read. Choose the files again.')
     checked = plan['checked']
     pkg, label = checked['package'], checked['label']
+    apk_bytes, obb_bytes = _plan_payload_bytes(plan)
     with android._install_lock:
         if plan['apk']:
             if quest._running(pkg):
                 raise android.FrameError(f'Close {label} on the Frame, then try importing again.')
             quest._check_downgrade(android.read_meta(pkg), checked, False)
+            android.check_headset_space(apk_bytes=apk_bytes, obb_bytes=obb_bytes, label=label,
+                                        target=android.APPS_DIR)
             report('Installing the game app', 15)
             meta = android.install(str(plan['apk']), source=plan['apk'].name,
                                    flatscreen=None if display == 'auto' else display == 'flat',
                                    splits=[str(p) for p in plan['splits']])
         else:
             meta = android._meta_or_fail(pkg)
+            if obb_bytes:
+                android.check_headset_space(obb_bytes=obb_bytes, label=label, target=android.COMPAT)
         if not plan['obb']:
             report('Done', 100)
             warnings = list(checked['warnings']) + list(meta.get('vr_issues') or [])

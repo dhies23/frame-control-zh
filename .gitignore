@@ -20,3 +20,7 @@ app/build/desktop/
 
 # Downloaded at build time (frame/kdeconnect/fetch.py, app/build/fetch-deps.js)
 frame/kdeconnect/packages/
+
+# 不进 git：GitHub push protection 对这个压缩后的第三方 bundle 误报密钥
+# （构建时由 scripts/fetch-transformers-js.sh 拉取并按 SHA-256 校验）
+ui/vendor/transformers-4.3.2/transformers.min.js

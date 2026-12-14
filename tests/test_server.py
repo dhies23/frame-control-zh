@@ -88,6 +88,51 @@ class ServerGuards(unittest.TestCase):
                 self.assertIn(mime, headers['Content-Type'])
                 self.assertIn(marker, payload)
 
+    def test_voice_input_assets_and_model_guard(self):
+        """Voice input's code is served with types the page needs (wasm must be application/wasm);
+        model files only once downloaded and verified, and only the pinned names; /api/voice
+        is an API like the others."""
+        for path, mime, marker in (
+            ('/thanks-card.js', 'text/javascript', b'FrameThanksCard'),
+            ('/voice-input.js', 'text/javascript', b'FrameVoiceInput'),
+            ('/voice-worker.js', 'text/javascript', b'/voice-model/'),
+            ('/vendor/transformers/transformers.min.js', 'text/javascript', b'onnx'),
+            ('/vendor/transformers/ort-wasm-simd-threaded.mjs', 'text/javascript', b'wasm'),
+            ('/vendor/transformers/ort-wasm-simd-threaded.wasm', 'application/wasm', b'\0asm'),
+        ):
+            with self.subTest(path=path):
+                status, headers, payload = self.request('GET', path)
+                self.assertEqual(status, 200)
+                self.assertIn(mime, headers['Content-Type'])
+                self.assertIn(marker, payload[:200000])
+        for path in ('/voice-model/onnx-community/whisper-tiny/config.json',
+                     '/voice-model/onnx-community/whisper-tiny/../../../index.html',
+                     '/voice-model/onnx-community/whisper-tiny/verified.json',
+                     '/vendor/transformers/README.md', '/vendor/transformers-4.3.2/transformers.min.js'):
+            with self.subTest(path=path):
+                self.assertEqual(self.request('GET', path)[0], 404)
+        self.assertEqual(self.request('GET', '/api/voice')[0], 403)
+        status, _, payload = self.request('GET', '/api/voice', headers={'X-Frame-UI': '1'})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(payload), {'status': 'missing', 'bytes': 43613734})
+        self.assertEqual(self.request('POST', '/api/voice', {'action': 'download'})[0], 403)
+
+    def test_modular_ui_assets_served_with_correct_types(self):
+        for path, mime, marker in (
+            ('/app.css', 'text/css', b':root {'),
+            ('/connection-ui.js', 'text/javascript', b'FrameConnectionUI'),
+            ('/capture-ui.js', 'text/javascript', b'FrameCaptureUI'),
+            ('/store-ui.js', 'text/javascript', b'FrameStoreUI'),
+            ('/input-pad.js', 'text/javascript', b'FrameInputPad'),
+            ('/community-card.js', 'text/javascript', b'FrameCommunityCard'),
+            ('/what-next-card.js', 'text/javascript', b'FrameWhatNextCard'),
+        ):
+            with self.subTest(path=path):
+                status, headers, payload = self.request('GET', path)
+                self.assertEqual(status, 200)
+                self.assertIn(mime, headers['Content-Type'])
+                self.assertIn(marker, payload)
+
     def test_store_page_served_with_anti_framing_headers(self):
         status, headers, payload = self.request("GET", "/store")
         self.assertEqual(status, 200)
@@ -291,6 +336,12 @@ class ServerGuards(unittest.TestCase):
     def test_direct_local_transfer_is_desktop_only(self):
         status, payload = self.post("/api/transfer", {"action": "copy-local", "path": "/tmp/a.bin"})
         self.assertEqual(status, 403, payload)
+        status, payload = self.post("/api/media", {"action": "copy-local", "path": "/tmp/a_SBS.mp4"})
+        self.assertEqual(status, 403, payload)
+
+    def test_job_cancel_validation(self):
+        self.assertEqual(self.post("/api/job/cancel", {})[0], 400)
+        self.assertEqual(self.post("/api/job/cancel", {"job": "missing-id"})[0], 404)
 
     def test_oversized_browser_upload_rejected_without_reading_body(self):
         status, _, payload = self.request("POST", "/api/upload", b"",
@@ -702,6 +753,9 @@ class UnreachableMessages(unittest.TestCase):
             "kex_exchange_identification: read: Connection reset by peer": "dropped",
             "Connection to <ip> closed by remote host.": "dropped",
             "close - IO is still pending on closed socket. read:1, write:0, io:0000": "dropped",
+            "ssh_dispatch_run_fatal: Connection to 192.168.1.9 port 22: Connection aborted": "dropped",
+            "Received disconnect from 192.168.1.9 port 22:11: Disconnected by application\r\n"
+            "Disconnected from 192.168.1.9 port 22": "dropped",
             "Timed out talking to frame": "too long",
         }
         for raw, words in cases.items():
@@ -709,6 +763,47 @@ class UnreachableMessages(unittest.TestCase):
             self.assertEqual(status, 503, raw)
             self.assertIn(words, body["error"], raw)
             self.assertTrue(body["offline"])
+
+    def test_transport_fatal_is_a_link_failure_the_status_poll_does_not_report(self):
+        # 0.4.61 on Windows: "ssh_dispatch_run_fatal: Connection to <ip> port 22: Connection aborted" from the
+        # comfort status poll arrived as an error report (category other); the poll ignores link failures.
+        import frame_host
+        import frame_telemetry
+        from unittest import mock
+        s = self.server
+        stderr = "ssh_dispatch_run_fatal: Connection to 192.168.1.9 port 22: Connection aborted\r\n"
+        self.assertTrue(frame_host.ssh_link_failed(255, stderr))
+        self.assertFalse(frame_host.ssh_link_failed(1, stderr))  # a remote command's own exit status
+        failed = subprocess.CompletedProcess(["ssh"], 255, "", stderr)
+        body = b'{"action": "status"}'
+        handler = s.Handler.__new__(s.Handler)
+        handler.path, handler.rfile = "/api/comfort", io.BytesIO(body)
+        handler.headers = {"Content-Length": str(len(body)), "Content-Type": "application/json"}
+        sent = []
+        with mock.patch.object(frame_host, "run_ssh", return_value=failed), \
+                mock.patch.object(s.Handler, "local_request", return_value=True), \
+                mock.patch.object(frame_telemetry, "diagnostic") as diagnostic, \
+                mock.patch.object(s.Handler, "send_error_json", lambda self, m, st, *a: sent.append(m)), \
+                mock.patch.object(s.Handler, "send_json", lambda self, d, *a: sent.append(d)):
+            handler.do_POST()
+        diagnostic.assert_not_called()
+        self.assertIn("ssh_dispatch_run_fatal", sent[0])
+
+    def test_windows_dropped_session_exit_status_is_a_link_failure(self):
+        # Seen from Windows OpenSSH 9.5 (windows-latest): a session the server drops exits 4294967295
+        # (ssh's -1, which Unix truncates to 255), so "closed by remote host" was never marked there.
+        import frame_host
+        windows_drop = "Warning: Permanently added '[127.0.0.1]:52803' (ED25519) to the list of known hosts.\r\n" \
+                       "Connection to 127.0.0.1 closed by remote host.\r\n"
+        for rc in (255, 4294967295, -1):
+            self.assertTrue(frame_host.ssh_link_failed(rc, windows_drop), rc)
+        self.assertFalse(frame_host.ssh_link_failed(1, windows_drop))
+        sshd_quit = ("Received disconnect from 127.0.0.1 port 52831:11: Disconnected by application\r\n"
+                     "Disconnected from 127.0.0.1 port 52831\r\n")
+        self.assertTrue(frame_host.ssh_link_failed(255, sshd_quit))
+        refused = "Received disconnect from 10.0.0.5 port 22:2: Too many authentication failures\r\n"
+        self.assertTrue(frame_host.ssh_link_failed(255, refused))  # no command ran either way
+        self.assertEqual(self.server.error_body(refused.strip()), ({"error": refused.strip()}, None))
 
     def test_other_errors_pass_through(self):
         for raw in ("bad Flatpak app ID", "error: No remote refs found for 'org.example.App'",
@@ -1116,6 +1211,29 @@ class ServerHardeningTests(unittest.TestCase):
             with self.assertRaises(s.Failure) as te:
                 s.transfer_local({"action": "copy-local", "path": "/tmp/bad\x00file.bin"})
             self.assertEqual(te.exception.status, 400)
+
+        # 9. cancel_job rejects non-cancellable and already-finished jobs with 409
+        started = s.start_job("Non-cancellable", lambda: {"message": "ok"})
+        with self.assertRaises(s.Failure) as ce:
+            s.cancel_job({"job": started["job"]})
+        self.assertEqual(ce.exception.status, 409)
+
+    def test_open_setup_uses_frame_connect_on_macos(self):
+        from unittest.mock import patch
+        s = self.server
+        seen = []
+        with patch.object(s.frame_host, "MAC", True), \
+             patch.object(s, "terminal", side_effect=lambda argv: seen.append(argv) or "Terminal"):
+            where = s.open_setup("frame-2", "192.168.1.50")
+        self.assertEqual(where, "Terminal")
+        self.assertEqual(len(seen), 1)
+        argv = seen[0]
+        self.assertEqual(argv[0], s.sys.executable)
+        self.assertIn(str(s.HERE / "frame_connect.py"), argv)
+        self.assertIn("--alias", argv)
+        self.assertEqual(argv[argv.index("--alias") + 1], "frame-2")
+        self.assertEqual(argv[-1], "192.168.1.50")
+        self.assertFalse(any("connect.sh" in part for part in argv))
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const cc=require('../ui/control-center.js');
-const {workspaceFixture,html}=require('./workspace_fixture.cjs');
+const {workspaceFixture,html,ConnectionUI}=require('./workspace_fixture.cjs');
 
 const between=(from,to)=>{const start=html.indexOf(from),end=html.indexOf(to,start);assert.ok(start>=0&&end>start,from);return html.slice(start,end);};
 const section=id=>between(`id="${id}"`,'</section>');
@@ -33,14 +33,14 @@ test('the tool page is titled Type on the headset',()=>{
 
 function keyFixture() {
   const f=workspaceFixture(),keys=[];let focused=0,started=0;
-  Object.assign(f.context,{pad:{state:'off'},padStart(){started++;},ctrl:{on:false},PAGES:['apps','games','tools','settings'],
+  Object.assign(f.context,{pad:{state:'off'},padStart(){started++;},ctrl:{on:false},
+    inputPad:{get ctrl(){return f.context.ctrl;}},FrameConnectionUI:ConnectionUI,
     history:{pushState(_,__,url){f.context.location.hash=url;}}});
   f.context.document.addEventListener=(type,fn)=>{if(type==='keydown')keys.push(fn);};
   f.context.document.querySelector=()=>null;
   f.context.document.activeElement={tagName:'BODY'};
   f.el('padType').focus=()=>{focused++;};
-  f.run(between('function showNow(','$("nowSend").onclick'));
-  f.run(between('document.addEventListener("keydown", e => {\n  if (e.metaKey || e.ctrlKey || e.altKey','// ---- after an APK install'));
+  f.run(between('document.addEventListener("keydown", e => {\n  if (e.metaKey || e.ctrlKey || e.altKey','// ---- privacy:'));
   const press=(key,extra={})=>{let prevented=false;keys.forEach(fn=>fn({key,preventDefault(){prevented=true;},...extra}));return prevented;};
   return {f,press,get focused(){return focused;},get started(){return started;}};
 }
@@ -68,7 +68,13 @@ test('Home’s button goes through the same path, showing the tool once before f
   f.context.document.querySelectorAll=(q=>s=>s==='[data-go]'?buttons:q(s))(f.context.document.querySelectorAll);
   Object.assign(f.context,{pad:{state:'error'},padStart(){f.calls.push(['padStart']);},history:{pushState(_,__,url){f.context.location.hash=url;}}});
   f.el('padType').focus=()=>{focusedVisible=f.activePage==='tools'&&!f.el('pad').hidden;};
-  f.navigate('#home');f.run(between('function showNow(','$("nowSend").onclick'));
+  const ui=ConnectionUI.mount({
+    document:f.context.document, window:f.context.window, location:f.context.location, history:f.context.history,
+    $:f.el, esc:f.context.esc, scroller:f.context.scroller, scrollToY:f.context.scrollToY,
+    requestAnimationFrame:f.context.requestAnimationFrame, shared:f.shared, startPolling:false,
+    hooks:{ getPadState:()=>f.context.pad.state, padStart:()=>f.context.padStart() },
+  });
+  ui.showNow('home');
   buttons[0].onclick();
   assert.equal(focusedVisible,true);assert.equal(f.calls.filter(c=>c[0]==='padStart').length,1);
   buttons[1].onclick();assert.equal(f.context.location.hash,'#media');

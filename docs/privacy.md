@@ -55,14 +55,15 @@ computer, exactly as they were sent.
 | `app_updated` | First run of a new version | `from_version`, `country` |
 | `app_opened` | At most once a day | `country` |
 | `frame_connected` | The first time a SteamOS build is seen on each headset | `steamos_build`, `steamos_version`, `headset_id`, `headsets_saved` |
-| `tab_viewed` | The first click on each tab in a session | `tab` |
+| `tab_viewed` | The first visit to each view in a session | `tab` (`home`, `apps`, `games`, `tools`, `settings`, `capture`, `devices`, `control`, or `android` from older builds) |
 | `install_finished` | Any install finishes, working or not | `kind` (apk, flatpak, steam, title, web), `ok`, `seconds`, `error_category` (only when `ok` is false), `installer_code`, `xr_layer_missing`, and see below |
 | `update_offered`, `update_started`, `update_failed` | The update banner | `to_version`, `error_category` |
+| `update_health` | Once per update, after the new version has had the page up for 5 minutes, or as soon as it fails to start twice in a row, or after rolling back | `from_version`, `to_version`, `started_ok`, `crash_loop`, `rolled_back`, `bad_launches`, `connected_ok`, `installs_ok` (see below) |
 
 `install_finished` never includes a file name, path or error message. An
 error becomes one category from this fixed list, plus Android's own
 `INSTALL_FAILED_…` code (`installer_code`) when there is one:
-`android_installer`, `apk_needs_newer_android`, `apk_wrong_abi`,
+`android_installer`, `apk_needs_newer_android`, `apk_wrong_abi`, `flatpak_wrong_arch`,
 `layer_missing`, `apk_repack_failed`, `rdp_client_missing`, `tool_missing`, `apk_unreadable`,
 `cant_run_on_frame`, `steam_shortcut`, `steam_not_running`,
 `steam_not_responding`, `steam_js_error`, `artwork_failed`, `copy_timeout`,
@@ -82,6 +83,23 @@ that's already public:
 - A sideloaded title: only its runtime (Proton or Linux)
 
 Any other APK is sent as `catalog: false`, with no name.
+
+`update_health` says whether a new version works about as well as the one
+before it, so a bad release can be found and withdrawn quickly
+([releasing.md](releasing.md#health-after-an-update)). It has only these
+fields: the two version numbers; `started_ok`, whether the new version's
+page loaded and stayed up for 5 minutes; `crash_loop`, whether it failed to
+start twice in a row; `rolled_back`, whether you went back to the older
+version; `bad_launches`, the most starts in a row that failed (0 to 9);
+`connected_ok`, `true` if a headset connected while the page was up, `false`
+if none did but one connected on the version before, and left out if no
+headset ever connected; and `installs_ok`, `false` if a larger share of
+installs on the Frame failed than on the version before, by more than 25
+percentage points (left out if you didn't install anything).
+The comparison is made on your computer, from counts kept in
+`telemetry/update-health.json`; the counts themselves aren't sent. The
+desktop app keeps its record of starts in `update-health.json` in its own
+data folder. Both files stay on your computer whatever you choose here.
 
 ## Compatibility results (opt-in)
 
@@ -224,6 +242,32 @@ The maintainer reads reports on the Frame Control dashboard in PostHog, or
 with `python3 ui/frame_report.py inbox [days]`, which uses the same personal
 API key as `frame_compat_db.py sync`.
 
+## Thank-you card and voice input
+
+On the fifth day you use the desktop app, it shows a one-time thank-you that
+asks what you'd like to see or improve. To know when that is, the app counts the
+distinct days it's opened or brought back, in its own preferences file on your
+computer (`client-preferences.json`: `activeDays`, `lastActiveDay` and
+`thanksCardShown`). The count is never sent anywhere. If you answer in the card
+and press **Send**, your words go the same private way as **Report a problem**:
+a `problem_report` event with kind `idea`, the title "Feedback from the
+thank-you card" and your text. There are no diagnostics and no email address
+with it, and it's sent whatever the analytics settings are, because you send it
+deliberately.
+
+**Voice input** (the card's **Speak** button) turns speech into text on your
+computer with OpenAI's Whisper model. The page listens only between **Speak**
+and **Stop** (at most 2 minutes, and never once the card is closed), and the
+audio is never saved or sent anywhere: only the text you then choose to send
+is. The first press downloads the speech model (about 44 MB) once from Hugging
+Face: `huggingface.co` (revision `ff4177021cc41f7db950912b73ea4fdf7d01d8e7` of
+`onnx-community/whisper-tiny`), which hands the larger files to its download
+network on `*.hf.co`. Those requests carry no id, but like any download they
+show Hugging Face your IP address. Every file is checked against a fixed SHA-256 before it's used, and it's
+kept in Frame Control's data folder under `voice-model`. On macOS the system
+asks once whether Frame Control may use the microphone. On Windows it follows
+**Settings → Privacy & security → Microphone**.
+
 ## Contact email (optional)
 
 Frame Control never needs an email address. If you'd like to leave one, there
@@ -291,6 +335,11 @@ by itself once PostHog can be reached); if you don't, nothing is sent.
 The desktop app asks GitHub for the latest release shortly after starting,
 then every 6 hours: the latest release's `update.json` on GitHub, or
 `api.github.com/repos/saphid/frame-control/releases/latest` if that fails.
+It also reads the `update.json` of the version you're running, to find out
+whether that version has been withdrawn. **Roll back** reads the older
+release's `update.json` and `SHA256SUMS`, and asks
+`api.github.com/repos/saphid/frame-control/releases` which releases exist only
+when the app doesn't know which version you had before.
 Those requests carry no id. To stop it, set
 `FRAME_CONTROL_NO_UPDATE_CHECK=1`. See [releasing.md](releasing.md).
 

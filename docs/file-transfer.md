@@ -5,6 +5,13 @@ depends on SSH working through the `frame` alias from `scripts/connect.sh`.
 
 ## Send to Frame in Frame Control
 
+**Keep both** is the default for files sent to `~/Downloads/` from the app or
+browser. If `movie.mp4` already exists, the new copy becomes `movie (1).mp4`,
+then `movie (2).mp4`, and so on. The completion message shows the saved path.
+To overwrite matching files, choose **Replace existing files** before selecting
+or dropping a batch. The next batch goes back to **Keep both**. This choice
+does not change how games or apps are installed.
+
 In the **desktop app**, **Tools → Send to Frame** copies a selected local file
 directly over SSH to `~/Downloads/` on the Frame. This includes files larger
 than 8 GiB, such as a file on a mounted USB drive, provided the app can read

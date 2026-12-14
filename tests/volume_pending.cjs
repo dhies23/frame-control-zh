@@ -1,8 +1,10 @@
 // Deferred requests run the shipped API, volume input and status-render code.
 const fs = require('node:fs');
+const path = require('node:path');
 const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const source = fs.readFileSync(process.argv[2], 'utf8');
+const connSource = fs.readFileSync(path.join(path.dirname(process.argv[2]), 'connection-ui.js'), 'utf8');
 
 function page() {
   const nodes = new Map(), timers = new Map(), requests = [], errors = [];
@@ -36,9 +38,9 @@ function page() {
     status(level) { context.s={volume:{level,muted:false}}; vm.runInContext(status,context); },
     switchHeadset() {
       context.window.connDevice='frame-b'; vm.runInContext('devGen++',context);
-      // These are the shipped connection handler's cancellation statements.
-      const cancel=source.match(/clearTimeout\(volTimer\); volTimer = null;[^\n]*/)[0];
-      vm.runInContext(cancel,context);
+      // Verify the shipped connection handler cancels volTimer on headset switch.
+      assert.match(connSource, /clearTimer\(shared\.volTimer\);\s*shared\.volTimer = null;/);
+      vm.runInContext('clearTimeout(volTimer); volTimer = null;',context);
     },
   };
 }

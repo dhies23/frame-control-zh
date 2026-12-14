@@ -17,11 +17,14 @@ import textwrap
 import unittest
 from pathlib import Path
 
+from release_writer_fixture import REF, workflow_checkout, writer_remote
+
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "release.yml"
 FAKEGH = ROOT / "tests" / "fakegh"
 STEP = "- name: Create the draft release"
 UPLOAD_STEP = "- name: Upload to the release"
+CHECKSUM_STEP = "- name: Attach SHA256SUMS after all installers upload"
 OUTPUTS_STEP = "- name: Check installer outputs before upload"
 
 
@@ -51,13 +54,16 @@ def release(rid, tag_name, name="Frame Control 9.8.7", draft=True):
 class DraftStep(unittest.TestCase):
     def run_step(self, releases, tags="v9.8.7", tag="v9.8.7"):
         d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        workflow_checkout(d)
         (d / "step.sh").write_text(step_script())
         (d / "releases.json").write_text(json.dumps(releases))
         env = dict(os.environ, PATH="%s:%s" % (FAKEGH, os.environ["PATH"]),
                    FAKEGH_RELEASES=str(d / "releases.json"), FAKEGH_TAGS=tags,
-                   FAKEGH_LOG=str(d / "log"), GITHUB_REF_NAME=tag, GH_REPO="saphid/frame-control")
+                   FAKEGH_LOG=str(d / "log"), GITHUB_REF_NAME=tag, GH_REPO="saphid/frame-control",
+                   **writer_remote(d))
         p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
-                           env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                           cwd=d, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                            universal_newlines=True, timeout=30)
         log = [json.loads(line) for line in (d / "log").read_text().splitlines()] if (d / "log").exists() else []
         return p, log
@@ -145,6 +151,7 @@ class UploadStep(unittest.TestCase):
     def run_step(self, releases, error=None):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)
+            workflow_checkout(d)
             script = step_script(UPLOAD_STEP).replace("${{ matrix.files }}", "artifact.exe artifact.zip")
             (d / "step.sh").write_text(script)
             (d / "releases.json").write_text(json.dumps(releases))
@@ -153,7 +160,7 @@ class UploadStep(unittest.TestCase):
             env = dict(os.environ, PATH="%s:%s" % (FAKEGH, os.environ["PATH"]),
                        FAKEGH_RELEASES=str(d / "releases.json"), FAKEGH_TAGS="v9.8.7",
                        FAKEGH_LOG=str(d / "log"), FAKEGH_ALLOW_RELEASE_UPLOAD="1",
-                       GITHUB_REF_NAME="v9.8.7", GH_REPO="saphid/frame-control")
+                       GITHUB_REF_NAME="v9.8.7", GH_REPO="saphid/frame-control", **writer_remote(d))
             if error:
                 env["FAKEGH_UPLOAD_ERROR"] = error
             p = subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(d / "step.sh")],
@@ -170,7 +177,7 @@ class UploadStep(unittest.TestCase):
     def test_untagged_draft_is_reassociated_then_uploaded(self):
         p, log = self.run_step([release(42, "untagged-abc")])
         self.assertEqual(p.returncode, 0, p.stderr)
-        self.assertEqual(len([c for c in log if c[:2] == ["release", "upload"]]), 2)
+        self.assertEqual(len([c for c in log if c[:2] == ["release", "upload"]]), 1)
         patches = [c for c in log if c[:3] == ["api", "-X", "PATCH"]]
         self.assertEqual(len(patches), 1)
         self.assertIn("repos/saphid/frame-control/releases/42", patches[0])
@@ -179,7 +186,7 @@ class UploadStep(unittest.TestCase):
     def test_ambiguous_untagged_drafts_are_not_changed(self):
         p, log = self.run_step([release(42, "untagged-abc"), release(43, "untagged-def")])
         self.assertNotEqual(p.returncode, 0)
-        self.assertIn("expected one matching draft", p.stderr)
+        self.assertIn("expected one release", p.stderr)
         self.assertFalse(any(c[:3] == ["api", "-X", "PATCH"] for c in log))
 
     def test_other_upload_failures_do_not_patch_draft(self):
@@ -187,6 +194,112 @@ class UploadStep(unittest.TestCase):
         self.assertNotEqual(p.returncode, 0)
         self.assertIn("network unavailable", p.stderr)
         self.assertFalse(any(c[:3] == ["api", "-X", "PATCH"] for c in log))
+
+
+@unittest.skipUnless(os.name == "posix" and shutil.which("bash") and shutil.which("jq"), "needs bash and jq")
+class WriterCoordination(unittest.TestCase):
+    def setUp(self):
+        from test_publish_release import draft
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        workflow_checkout(self.root)
+        self.release = draft(tag_name="v9.8.7")
+        self.state = self.root / "releases.json"
+        self.state.write_text(json.dumps([self.release]))
+        self.log = self.root / "log"
+        self.installer = self.release["assets"][0]["name"]
+        (self.root / self.installer).write_bytes(b"replacement")
+        self.env = dict(os.environ, PATH=f"{FAKEGH}:{os.environ['PATH']}",
+                        FAKEGH_RELEASES=str(self.state), FAKEGH_TAGS="v9.8.7", FAKEGH_LOG=str(self.log),
+                        FAKEGH_ALLOW_RELEASE_UPLOAD="1", GH_REPO="saphid/frame-control",
+                        GITHUB_REF_NAME="v9.8.7", **writer_remote(self.root))
+        self.remote = ["git", "-C", str(self.root / "writer.git")]
+
+    def refs(self):
+        return subprocess.check_output(self.remote + ["for-each-ref", "--format=%(objectname)", REF],
+                                       text=True).splitlines()
+
+    def step(self, name, prefix=""):
+        script = prefix + step_script(name).replace("${{ matrix.files }}", self.installer)
+        return subprocess.run(["bash", "-eo", "pipefail", "-c", script], cwd=self.root,
+                              env=self.env, capture_output=True, text=True, timeout=20)
+
+    def test_installers_and_sums_can_be_replaced_serially(self):
+        for name, index in ((UPLOAD_STEP, 0), (CHECKSUM_STEP, -1)):
+            result = self.step(name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            [updated] = json.loads(self.state.read_text())
+            self.assertEqual(updated["assets"][index]["id"], 999)
+            self.assertNotEqual(updated["assets"][index]["digest"], self.release["assets"][index]["digest"])
+            self.assertEqual(self.refs(), [])
+
+    def test_all_retries_refuse_published_withdrawn_or_ambiguous_drafts(self):
+        for releases in ([dict(self.release, draft=False)], [dict(self.release, body="> **WITHDRAWN**")],
+                         [self.release, dict(self.release, id=51, tag_name="untagged-duplicate")]):
+            self.state.write_text(json.dumps(releases))
+            for step in (STEP, UPLOAD_STEP, CHECKSUM_STEP):
+                result = self.step(step)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(self.refs(), [])
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()]
+        self.assertTrue(all(call[0] == "api" and "-X" not in call for call in calls), calls)
+
+    def test_waiting_installer_rechecks_draft_after_publication(self):
+        subprocess.run(["git", "push", "-q", str(self.root / "writer.git"), f"HEAD:{REF}"],
+                       cwd=self.root, check=True)
+        [owner] = self.refs()
+        published = self.root / "published.json"
+        published.write_text(json.dumps([dict(self.release, draft=False)]))
+        result = self.step(UPLOAD_STEP, f'''sleep() {{
+          mv published.json releases.json
+          git --git-dir=writer.git update-ref -d {REF} {owner}
+        }}
+''')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Waiting for release writer", result.stderr)
+        self.assertIn("already published", result.stderr)
+        self.assertNotIn('"upload"', self.log.read_text())
+        self.assertEqual(self.refs(), [])
+
+    def test_matrix_peer_finishing_before_ownership_lookup_allows_retry(self):
+        subprocess.run(["git", "push", "-q", str(self.root / "writer.git"), f"HEAD:{REF}"],
+                       cwd=self.root, check=True)
+        [owner] = self.refs()
+        result = self.step(UPLOAD_STEP, f'''git() {{
+          case " $* " in *" ls-remote "*) command git --git-dir=writer.git update-ref -d {REF} {owner} ;; esac
+          command git "$@"
+        }}
+        sleep() {{ :; }}
+''')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Waiting for release writer", result.stderr)
+        self.assertIn('"upload"', self.log.read_text())
+        self.assertEqual(self.refs(), [])
+
+    def test_interrupted_writer_stays_closed_until_owner_checked_recovery(self):
+        result = self.step(UPLOAD_STEP, 'gh() { if [ "$1" = release ]; then kill -KILL "$$"; fi; command gh "$@"; }\n')
+        self.assertLess(result.returncode, 0)
+        [owner] = self.refs()
+        blocked = self.step(CHECKSUM_STEP)
+        self.assertNotEqual(blocked.returncode, 0)
+        self.assertIn(owner, blocked.stderr)
+        self.assertEqual(self.refs(), [owner])
+        subprocess.run(self.remote + ["update-ref", "-d", REF, owner], check=True)
+        retry = self.step(CHECKSUM_STEP)
+        self.assertEqual(retry.returncode, 0, retry.stderr)
+        self.assertEqual(self.refs(), [])
+
+    def test_old_cleanup_never_deletes_a_successor(self):
+        result = self.step(UPLOAD_STEP, f'''gh() {{
+          command gh "$@"
+          if [ "$1" = release ]; then
+            git --git-dir=writer.git update-ref {REF} "$(git rev-parse HEAD)" "$writer_owner"
+          fi
+        }}
+''')
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        successor = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.root, text=True).strip()
+        self.assertEqual(self.refs(), [successor])
 
 
 if __name__ == "__main__":

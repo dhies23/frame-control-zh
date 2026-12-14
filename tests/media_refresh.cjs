@@ -5,11 +5,12 @@ const assert = require('node:assert/strict');
 const html = fs.readFileSync(process.argv[2], 'utf8');
 
 function page() {
-  const elements = new Map(), requests = [], notifications = [];
+  const elements = new Map(), requests = [], notifications = [], logs = [];
   const get = id => {
     if (!elements.has(id)) {
       elements.set(id, {
       textContent: id === 'mediaState' ? 'Current display' : '', value:'', disabled:false,
+      files:[], style:{display:'none', width:'0'}, firstElementChild:{style:{width:'0'}},
       children:[], replaceChildren() { this.children = []; this.value = ''; },
       add(option) { this.children.push(option); if (this.children.length === 1) this.value = option.value; },
       });
@@ -21,16 +22,17 @@ function page() {
     $:get, UI_KEY:'fixture-key', window:{connDevice:'frame-a'},
     Option:function(text, value) { this.text = text; this.value = value; },
     fetch:(path, options) => new Promise((resolve, reject) => requests.push({path, options, resolve, reject})),
-    log(){}, toast:(message, error=false) => notifications.push({message, error}),
+    upload:async () => ({message:'Media sent.', id:'abc/film.mp4'}),
+    log:(message, cls) => logs.push({message, cls}), toast:(message, error=false) => notifications.push({message, error}),
     setOnline(){}, setTimeout(){},
   };
   const api = html.slice(html.indexOf('let devGen = 0;'), html.indexOf('// What a panel shows'));
-  const act = html.slice(html.indexOf('async function act('), html.indexOf('function setConn('));
+  const act = html.slice(html.indexOf('async function act('), html.indexOf('\nfunction setOnline('));
   const media = html.slice(html.indexOf('function copyToDownloads('), html.indexOf('let apkLookup ='));
   vm.createContext(context);
   vm.runInContext(api + '\n' + act + '\n' + media, context);
   return {
-    get, requests, notifications,
+    get, requests, notifications, logs,
     refresh:selectId => context.refreshMedia(selectId),
     answer:(index, data, ok=true) => requests[index].resolve({ok, status:ok ? 200 : 500, json:async()=>data}),
     switchHeadset() { context.window.connDevice = 'frame-b'; vm.runInContext('devGen++', context); },
@@ -97,6 +99,19 @@ const cases = {
     p.requests[0].reject(Error('Old headset connection lost')); await old;
     assertDisplay(p, 'current');
     assert.equal(p.notifications.filter(n=>n.error).length, 0);
+  },
+  async upload_refresh_failure() {
+    const p=page();
+    p.get('mediaInput').files = [{name:'film.mp4', size:100}];
+    const done = p.get('mediaInput').onchange();
+    await p.flush();
+    assert.equal(p.requests.length, 1);
+    assert.deepEqual(JSON.parse(p.requests[0].options.body), {action:'list'});
+    p.answer(0, {error:'List unavailable'}, false);
+    await done;
+    assert.ok(p.logs.some(l => l.message === 'Refresh media failed: List unavailable' && l.cls === 'e'), JSON.stringify(p.logs));
+    assert.ok(p.notifications.some(n => n.message === 'Refresh media failed: List unavailable' && n.error === true), JSON.stringify(p.notifications));
+    assert.equal(p.get('mediaChoose').disabled, false);
   },
 };
 (async()=>{

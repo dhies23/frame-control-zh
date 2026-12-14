@@ -23,7 +23,7 @@
   * { box-sizing: border-box; }
   [hidden] { display: none !important; }
   html, body { margin: 0; height: 100%; background: radial-gradient(ellipse at 70% -20%, #1d3a5a 0%, transparent 60%), var(--bg);
-    color: var(--text); font: 19px/1.35 "Motiva Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--text); font: 19px/1.45 "Motiva Sans", system-ui, -apple-system, "Segoe UI", "Microsoft YaHei", "PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", Roboto, sans-serif;
     overflow: hidden; user-select: none; -webkit-user-select: none; }
   button { font: inherit; color: inherit; background: #ffffff0d; border: 1px solid var(--line); border-radius: 12px;
     min-height: 52px; padding: 0 20px; cursor: pointer; }
@@ -399,7 +399,7 @@ function drawDetail() {
     acts = progress(job);
   } else if (m) {
     acts = gameData + (m.running ? `<button data-act="stop">■ 停止</button>` : `<button class="play" data-act="launch">▶ 打开</button>`)
-      + `<button class="danger" data-act="remove"${removeConfirmed ? ' data-sure="1"' : ""}>${removeConfirmed ? "Remove it and its data?" : "移除"}</button>`;
+      + `<button class="danger" data-act="remove"${removeConfirmed ? ' data-sure="1"' : ""}>${removeConfirmed ? "连同数据一起移除？" : "移除"}</button>`;
   } else if (!o.source) {
     acts = "";
   } else if (o.downloadable === false) {
@@ -452,7 +452,7 @@ $("detail").onkeydown = e => {
 };
 
 async function runJob(key, start) {
-  const job = { stage: "下载中", percent: null, done: false };
+  const job = { stage: "正在下载", percent: null, done: false };
   st.jobs.set(key, job); drawDetail(); render();
   try {
     const { job: id } = await start();
@@ -496,7 +496,7 @@ $("sheet").onclick = async e => {
   const pkg = m?.package; if (!pkg) return;
   if (act === "remove" && b.dataset.sure !== "1") {
     removeConfirmed = true;
-    b.dataset.sure = "1"; b.textContent = "Remove it and its data?"; return;  // no confirm(): a separate window the laser has to find
+    b.dataset.sure = "1"; b.textContent = "连同数据一起移除？"; return;  // no confirm(): a separate window the laser has to find
   }
   b.disabled = true;
   try {

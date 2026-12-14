@@ -3,8 +3,20 @@ import hashlib
 import json
 import re
 import secrets
-import urllib.request
 import framey_compatibility
+
+
+def __getattr__(name):
+    # Keep cold imports free of urllib.request/ssl/email unless release_binary is used.
+    if name == "urllib":
+        import urllib.request
+        globals()["urllib"] = urllib
+        return urllib
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _lazy(name):
+    return globals()[name] if name in globals() else __getattr__(name)
 
 
 REPO = "SteamDeckHomebrew/decky-loader"
@@ -14,12 +26,19 @@ TAG = re.compile(r"v[0-9]+\.[0-9]+\.[0-9]+(?:[-.][A-Za-z0-9.-]+)?\Z")
 
 
 PLUGIN_SCAN = r'''
+import os
+
 def read_plugin_metadata(path):
     try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
-            return None
-        # The size snapshot cannot bound a file that grows before the read.
-        with path.open('rb') as source: data = source.read(16385)
+        if isinstance(path, str):
+            if os.path.islink(path) or not os.path.isfile(path) or os.stat(path).st_size > 16384:
+                return None
+            # The size snapshot cannot bound a file that grows before the read.
+            with open(path, 'rb') as source: data = source.read(16385)
+        else:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 16384:
+                return None
+            with path.open('rb') as source: data = source.read(16385)
         if len(data) > 16384: return None
         return json.loads(data.decode('utf-8'))
     except (OSError, ValueError): return None
@@ -27,14 +46,19 @@ def read_plugin_metadata(path):
 
 def plugins(folder):
     found = []
-    if folder.is_dir() and not folder.is_symlink():
-        for child in sorted(folder.iterdir()):
-            if child.is_symlink() or not child.is_dir(): continue
-            info = child / 'plugin.json'
+    use_str = isinstance(folder, str)
+    if (os.path.isdir(folder) and not os.path.islink(folder)) if use_str else (folder.is_dir() and not folder.is_symlink()):
+        children = ([os.path.join(folder, name) for name in sorted(os.listdir(folder))]
+                    if use_str else sorted(folder.iterdir()))
+        for child in children:
+            if (os.path.islink(child) or not os.path.isdir(child)) if use_str else (child.is_symlink() or not child.is_dir()):
+                continue
+            name = os.path.basename(child) if use_str else child.name
+            info = os.path.join(child, 'plugin.json') if use_str else child / 'plugin.json'
             try:
                 data = read_plugin_metadata(info)
                 if not isinstance(data, dict): continue
-                marker = child / '.frame-control-store.json'
+                marker = os.path.join(child, '.frame-control-store.json') if use_str else child / '.frame-control-store.json'
                 owned = read_plugin_metadata(marker)
                 # Valid JSON can still be a list or scalar. A bad receipt
                 # cannot claim ownership or abort the remaining inventory.
@@ -43,7 +67,7 @@ def plugins(folder):
                 # presentation strings. Keep them exact; metadata reads above
                 # already bound their size. Never turn a longer or non-string
                 # digest into a valid-looking SHA-256 value.
-                found.append({'folder': child.name, 'name': str(data.get('name', child.name)),
+                found.append({'folder': name, 'name': str(data.get('name', name)),
                               'author': str(data.get('author', ''))[:80],
                               'storeId': owned.get('storeId') if type(owned.get('storeId')) is int and owned['storeId']>0 else None,
                               'version': str(owned.get('version', ''))[:40],
@@ -55,27 +79,31 @@ def plugins(folder):
 '''
 
 
-PLUGINS_PROBE = 'import json, pathlib\n' + PLUGIN_SCAN + r'''
-print(json.dumps({'plugins':plugins(pathlib.Path.home()/'.local/share/frame-control/decky/plugins')}))
+PLUGINS_PROBE = 'import json, os, sys\n' + PLUGIN_SCAN + r'''
+_p = sys.modules.get('pathlib')
+_home = os.fspath(_p.Path.home()) if _p is not None else os.path.expanduser('~')
+print(json.dumps({'plugins':plugins(os.path.join(_home, '.local/share/frame-control/decky/plugins'))}))
 '''
 
 
 # The installed-panel view needs service state and receipts, not CEF/OS
 # diagnostics. Keep it independent of those cold imports and network probes.
-PANEL_STATUS_PROBE = 'import json, pathlib, subprocess\n' + PLUGIN_SCAN + r'''
-home = pathlib.Path.home()
-managed = home / '.local/share/frame-control/decky'
-service = home / '.config/systemd/user/frame-control-decky.service'
-release = managed / '.frame-control/receipt.json'
-legacy = managed / 'settings/release.json'
+PANEL_STATUS_PROBE = 'import json, os, subprocess\n' + PLUGIN_SCAN + r'''
+home = os.path.expanduser('~')
+managed = os.path.join(home, '.local/share/frame-control/decky')
+service = os.path.join(home, '.config/systemd/user/frame-control-decky.service')
+release = os.path.join(managed, '.frame-control/receipt.json')
+legacy = os.path.join(managed, 'settings/release.json')
 try:
-    metadata = json.loads((release if release.exists() else legacy).read_text())
+    receipt_path = release if os.path.exists(release) else legacy
+    with open(receipt_path, encoding='utf-8') as stream:
+        metadata = json.loads(stream.read())
     version = metadata.get('version') if isinstance(metadata, dict) and metadata.get('managedBy') == 'Frame Control' else None
 except (OSError, ValueError): version = None
 running = subprocess.run(['systemctl', '--user', 'is-active', 'frame-control-decky.service'],
     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=2).returncode == 0
-print(json.dumps({'managed':service.is_file() and version is not None,
-    'running':running, 'version':version, 'plugins':plugins(managed/'plugins')}))
+print(json.dumps({'managed':os.path.isfile(service) and version is not None,
+    'running':running, 'version':version, 'plugins':plugins(os.path.join(managed, 'plugins'))}))
 '''
 
 
@@ -261,8 +289,9 @@ def _with_compatibility(result):
 
 
 def release_binary():
-    request = urllib.request.Request(API, headers={'User-Agent': 'Frame-Control'})
-    with urllib.request.urlopen(request, timeout=20) as response:
+    urllib_request = _lazy('urllib').request
+    request = urllib_request.Request(API, headers={'User-Agent': 'Frame-Control'})
+    with urllib_request.urlopen(request, timeout=20) as response:
         if hasattr(response, 'geturl') and not str(response.geturl()).startswith('https://'):
             raise ValueError('Decky release metadata must use HTTPS')
         raw = response.read(2 * 1024 * 1024 + 1)
@@ -286,7 +315,7 @@ def release_binary():
     if not isinstance(digest, str) or not re.fullmatch(r'sha256:[0-9a-fA-F]{64}', digest):
         raise ValueError('Decky release has no published SHA-256 digest')
     expected_digest = digest[7:].lower()
-    with urllib.request.urlopen(urllib.request.Request(expected_url, headers={'User-Agent': 'Frame-Control'}), timeout=45) as response:
+    with urllib_request.urlopen(urllib_request.Request(expected_url, headers={'User-Agent': 'Frame-Control'}), timeout=45) as response:
         if hasattr(response, 'geturl') and not str(response.geturl()).startswith('https://'):
             raise ValueError('Decky download redirect must use HTTPS')
         data = response.read(MAX_BINARY + 1)

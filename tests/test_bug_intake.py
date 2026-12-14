@@ -23,6 +23,8 @@ spec = importlib.util.spec_from_file_location('bug_intake', Path(__file__).resol
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
 
+ASTRA = 'gpt-6.3-astra'
+
 
 class Intake(unittest.TestCase):
     def setUp(self):
@@ -56,7 +58,7 @@ class Intake(unittest.TestCase):
 
     def journal(self, job, outcome='accepted', lease=None):
         with self.q.connect() as db:
-            db.execute('INSERT INTO dispatches VALUES(?,?,?,?,?)',
+            db.execute('INSERT INTO dispatches(report_id,lease,started,outcome,status) VALUES(?,?,?,?,?)',
                        (job['id'], lease or job['lease'], self.now, outcome, 202))
 
     def investigation(self):
@@ -102,10 +104,10 @@ class Intake(unittest.TestCase):
                 return 202
             self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now, sender), 'accepted')
             lease = woken[0]['lease']
-            self.assertEqual(self.q.inspect(eid, lease, self.now)['dispatch_outcome'], 'accepted')
+            self.assertEqual(self.q.inspect(eid, lease, self.now, model=ASTRA)['dispatch_outcome'], 'accepted')
             self.q.context(eid, lease, self.now)
             with self.assertRaises(ValueError):
-                self.q.inspect(eid, str(uuid.uuid4()), self.now)
+                self.q.inspect(eid, str(uuid.uuid4()), self.now, model=ASTRA)
             self.q.investigate(eid, lease, self.investigation(), self.now)
             self.q.finish(eid, lease, self.now, 'blocked: original binary unavailable')
             self.q.record_history(eid, 'status', 'blocked')
@@ -242,7 +244,7 @@ class Intake(unittest.TestCase):
         self.send(body)
         job = self.q.claim(self.now)
         self.journal(job)
-        report = self.q.inspect(job['id'], job['lease'], self.now)
+        report = self.q.inspect(job['id'], job['lease'], self.now, model=ASTRA)
         self.assertEqual(report['dispatch_outcome'], 'accepted')
         self.assertEqual(report['lease_expires'], self.now+7200)
         self.assertNotIn('id', report['untrusted_report']['event'])
@@ -250,10 +252,10 @@ class Intake(unittest.TestCase):
                                      (job['id'], 'wrong', self.now),
                                      (job['id'], job['lease'], self.now+7200)):
             with self.assertRaises(ValueError):
-                self.q.inspect(report_id, lease, now)
+                self.q.inspect(report_id, lease, now, model=ASTRA)
         self.q.finish(job['id'], job['lease'], self.now+1, disposition='duplicate: already fixed')
         with self.assertRaises(ValueError):
-            self.q.inspect(job['id'], job['lease'], self.now+2)
+            self.q.inspect(job['id'], job['lease'], self.now+2, model=ASTRA)
         with self.q.connect() as db:
             self.assertEqual(db.execute('SELECT disposition FROM dispositions').fetchone()[0],
                              'duplicate: already fixed')
@@ -267,7 +269,7 @@ class Intake(unittest.TestCase):
             if outcome is not None:
                 self.journal(job, 'accepted' if outcome == 'wrong-lease' else outcome,
                              str(uuid.uuid4()) if outcome == 'wrong-lease' else None)
-            for action in (lambda: self.q.inspect(job['id'], job['lease'], self.now),
+            for action in (lambda: self.q.inspect(job['id'], job['lease'], self.now, model=ASTRA),
                            lambda: self.q.context(job['id'], job['lease'], self.now),
                            lambda: self.q.investigate(job['id'], job['lease'], self.investigation(), self.now)):
                 if outcome in ('accepted', 'uncertain'):
@@ -287,11 +289,11 @@ class Intake(unittest.TestCase):
                                 (job['id'], '{'+job['lease']+'}', self.now),
                                 (job['id'], job['lease'], self.now+7200)):
             with self.assertRaises(ValueError):
-                self.q.inspect(eid, lease, now)
+                self.q.inspect(eid, lease, now, model=ASTRA)
         with self.q.connect() as db:
             db.execute("UPDATE reports SET payload=json_set(payload,'$.project_id',1)")
         with self.assertRaises(ValueError):
-            self.q.inspect(job['id'], job['lease'], self.now)
+            self.q.inspect(job['id'], job['lease'], self.now, model=ASTRA)
 
     def test_blocked_finish_requires_investigation_and_is_atomic(self):
         self.send(self.body())
@@ -300,7 +302,7 @@ class Intake(unittest.TestCase):
         for disposition in ('blocked', 'blocked: need more context', 'unreproducible'):
             with self.assertRaises(ValueError):
                 self.q.finish(job['id'], job['lease'], self.now, disposition)
-        self.assertEqual(self.q.inspect(job['id'], job['lease'], self.now)['dispatch_outcome'], 'accepted')
+        self.assertEqual(self.q.inspect(job['id'], job['lease'], self.now, model=ASTRA)['dispatch_outcome'], 'accepted')
         with self.q.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM dispositions').fetchone()[0], 0)
         evidence = self.investigation()
@@ -346,9 +348,16 @@ class Intake(unittest.TestCase):
         command = [sys.executable, str(Path(m.__file__)), '--db', self.path]
         def run(*args):
             return subprocess.run(command + list(args), capture_output=True, text=True, timeout=10)
-        inspected = run('inspect', job['id'], job['lease'])
+        self.assertEqual(run('inspect', job['id'], job['lease']).returncode, 2)
+        wrong = run('inspect', job['id'], job['lease'], '--model', 'gpt-6.2-sol', '--effort', 'high')
+        self.assertEqual(wrong.returncode, 1)
+        self.assertIn('no work authorized', wrong.stderr)
+        inspected = run('inspect', job['id'], job['lease'], '--model', ASTRA,
+                        '--effort', 'low', '--service-tier', 'priority')
         self.assertEqual(inspected.returncode, 0, inspected.stderr)
         self.assertEqual(json.loads(inspected.stdout)['dispatch_outcome'], 'accepted')
+        self.assertEqual(json.loads(inspected.stdout)['worker'],
+                         {'model': ASTRA, 'effort': 'low', 'service_tier': 'priority'})
         self.assertEqual(run('context', job['id'], job['lease']).returncode, 0)
         self.assertNotEqual(run('finish', job['id'], job['lease'], '--disposition', 'blocked').returncode, 0)
         evidence = Path(self.tmp.name) / 'investigation.json'
@@ -359,7 +368,7 @@ class Intake(unittest.TestCase):
         evidence.write_text(json.dumps(self.investigation()))
         self.assertEqual(run('investigate', job['id'], job['lease'], str(evidence)).returncode, 0)
         self.assertEqual(run('finish', job['id'], job['lease'], '--disposition', 'blocked').returncode, 0)
-        self.assertNotEqual(run('inspect', job['id'], job['lease']).returncode, 0)
+        self.assertNotEqual(run('inspect', job['id'], job['lease'], '--model', ASTRA).returncode, 0)
 
     def test_context_returns_structural_leads_without_automatically_relating_cases(self):
         first = self.body('original failure')
@@ -482,6 +491,245 @@ class Intake(unittest.TestCase):
         self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now+7200, sender), 'idle')
         self.assertEqual(len(calls), 1)
 
+    def fallback_wakes(self):
+        wakes = []
+        def sender(status):
+            def send(url, raw, key):
+                wakes.append((url, key, json.loads(raw)))
+                return status
+            return send
+        return wakes, sender
+
+    def test_fallback_wakes_once_when_primary_never_starts(self):
+        # Fake provider error: T3 accepts the primary wake (202), but the primary model is out
+        # of quota, so its worker never runs `inspect`.
+        self.send(self.body())
+        wakes, sender = self.fallback_wakes()
+        fallback = ('https://fallback.invalid/hook', b'f'*32)
+        self.assertEqual(dispatcher.dispatch(self.q, 'https://primary.invalid/hook', self.key, self.now,
+                                             sender(202), fallback), 'accepted')
+        eid, lease = wakes[0][2]['id'], wakes[0][2]['lease']
+        self.assertEqual(wakes[0][2]['route'], 'primary')
+        before = self.now + dispatcher.FALLBACK_AFTER - 1
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, before, sender(202), fallback), 'idle')
+        after = self.now + dispatcher.FALLBACK_AFTER
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, after, sender(202), fallback),
+                         'fallback-accepted')
+        self.assertEqual(wakes[1], (fallback[0], fallback[1], {'id': eid, 'lease': lease, 'route': 'fallback'}))
+        # The late primary worker can no longer use the lease; the fallback worker can.
+        for action in (lambda route: self.q.inspect(eid, lease, after, route, model=ASTRA),
+                       lambda route: self.q.context(eid, lease, after, route),
+                       lambda route: self.q.investigate(eid, lease, self.investigation(), after, route)):
+            with self.assertRaises(ValueError):
+                action('primary')
+            action('fallback')
+        with self.assertRaises(ValueError):
+            self.q.finish(eid, lease, after, 'blocked: need context', 'primary')
+        # Only one fallback per lease, even if the fallback worker is slow too.
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, after + 3600, sender(202), fallback), 'idle')
+        self.q.finish(eid, lease, after, 'blocked: need context', 'fallback')
+        self.assertEqual(len(wakes), 2)
+        with self.q.connect() as db:
+            row = db.execute('SELECT route,outcome,status,fallback_started FROM dispatches').fetchone()
+        self.assertEqual(tuple(row), ('fallback', 'accepted', 202, after))
+
+    def test_signed_routes_keep_one_lease_and_distinct_keys_across_restart(self):
+        from unittest import mock
+        self.send(self.body())
+        fallback = ('https://hooks.invalid/fallback', b'f'*32)
+        with mock.patch.object(dispatcher.http.client, 'HTTPSConnection') as connection:
+            connection.return_value.getresponse.return_value.status = 202
+            for seconds, expected in ((0, 'accepted'), (599, 'idle'), (600, 'fallback-accepted'), (1200, 'idle')):
+                outcome = dispatcher.dispatch(m.Queue(self.path), 'https://hooks.invalid/primary',
+                                              self.key, self.now + seconds, fallback=fallback)
+                self.assertEqual(outcome, expected)
+        requests = connection.return_value.request.call_args_list
+        self.assertEqual(len(requests), 2)
+        primary = json.loads(requests[0].args[2])
+        for request, route, key in zip(requests, ('primary', 'fallback'), (self.key, fallback[1])):
+            method, path, body, headers = request.args
+            self.assertEqual((method, path), ('POST', '/' + route))
+            self.assertEqual(json.loads(body), {'id': primary['id'], 'lease': primary['lease'], 'route': route})
+            signature = 'sha256=' + hmac.new(key, body, hashlib.sha256).hexdigest()
+            self.assertEqual(headers['X-Hub-Signature-256'], signature)
+
+    def test_no_fallback_once_primary_worker_started(self):
+        self.send(self.body())
+        wakes, sender = self.fallback_wakes()
+        fallback = ('https://fallback.invalid/hook', b'f'*32)
+        dispatcher.dispatch(self.q, 'unused', self.key, self.now, sender(202), fallback)
+        eid, lease = wakes[0][2]['id'], wakes[0][2]['lease']
+        self.q.inspect(eid, lease, self.now + 60, model=ASTRA)
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now + 3600, sender(202), fallback), 'idle')
+        self.assertEqual(len(wakes), 1)
+        self.q.finish(eid, lease, self.now + 3600, 'duplicate: already fixed')
+
+    def test_rejected_primary_wake_falls_back_immediately(self):
+        self.send(self.body())
+        wakes, sender = self.fallback_wakes()
+        statuses = iter((503, 202))
+        def send(url, raw, key):
+            wakes.append((url, key, json.loads(raw)))
+            return next(statuses)
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now, send,
+                                             ('https://fallback.invalid/hook', b'f'*32)), 'fallback-accepted')
+        self.assertEqual([w[2]['route'] for w in wakes], ['primary', 'fallback'])
+        self.q.inspect(wakes[0][2]['id'], wakes[0][2]['lease'], self.now, 'fallback', model=ASTRA)
+
+    def test_no_fallback_for_uncertain_or_expired_primary_or_without_config(self):
+        self.send(self.body())
+        wakes, sender = self.fallback_wakes()
+        fallback = ('https://fallback.invalid/hook', b'f'*32)
+        def lost(url, raw, key):
+            wakes.append(raw)
+            raise OSError('connection reset')
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now, lost, fallback), 'uncertain')
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now + 3600, lost, fallback), 'idle')
+        with self.q.connect() as db:
+            db.execute("UPDATE dispatches SET outcome='accepted'")
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now + 3600, lost), 'idle')
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now + 7200, lost, fallback), 'idle')
+        self.assertEqual(len(wakes), 1)
+
+    def test_existing_dispatches_migrate_as_started_primary(self):
+        self.send(self.body())
+        job = self.q.claim(self.now)
+        with self.q.connect() as db:
+            db.execute('DROP TABLE dispatches')
+            db.execute('CREATE TABLE dispatches (report_id TEXT PRIMARY KEY, lease TEXT NOT NULL, '
+                       'started INTEGER NOT NULL, outcome TEXT NOT NULL, status INTEGER)')
+            db.execute('INSERT INTO dispatches VALUES(?,?,?,?,?)', (job['id'], job['lease'], self.now, 'accepted', 202))
+        self.q = m.Queue(self.path)
+        self.assertIsNone(self.q.begin_fallback(self.now + 3600, dispatcher.FALLBACK_AFTER))
+        self.assertEqual(self.q.inspect(job['id'], job['lease'], self.now + 3600, model=ASTRA)['route'], 'primary')
+
+    def test_interrupted_migration_rolls_back_so_old_deliveries_never_fall_back(self):
+        self.send(self.body())
+        job = self.q.claim(self.now)
+        with self.q.connect() as db:
+            db.execute('DROP TABLE dispatches')
+            db.execute('CREATE TABLE dispatches (report_id TEXT PRIMARY KEY, lease TEXT NOT NULL, '
+                       'started INTEGER NOT NULL, outcome TEXT NOT NULL, status INTEGER)')
+            db.execute('INSERT INTO dispatches VALUES(?,?,?,?,?)', (job['id'], job['lease'], self.now, 'accepted', 202))
+        from unittest.mock import patch
+        real = m.sqlite3.connect
+        class Interrupted(m.sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql.startswith('UPDATE dispatches SET inspected=started'):
+                    raise m.sqlite3.OperationalError('database is locked')
+                return super().execute(sql, *args)
+        with patch.object(m.sqlite3, 'connect', lambda *a, **k: real(*a, factory=Interrupted, **k)):
+            with self.assertRaises(m.sqlite3.OperationalError):
+                m.Queue(self.path)
+        self.q = m.Queue(self.path)
+        self.assertIsNone(self.q.begin_fallback(self.now + 3600, dispatcher.FALLBACK_AFTER))
+
+    def test_fallback_key_must_differ_from_primary_key_bytes(self):
+        from unittest import mock
+        primary, copy, own = (Path(self.tmp.name) / name for name in ('key', 'copy.key', 'own.key'))
+        primary.write_bytes(self.key + b'\n')
+        copy.write_bytes(self.key)
+        own.write_bytes(b'g'*32)
+        with mock.patch.object(dispatcher, 'private_file', side_effect=lambda p: Path(p)):
+            key = dispatcher.load_key(primary)
+            padded, hashed = Path(self.tmp.name) / 'padded.key', Path(self.tmp.name) / 'hashed.key'
+            padded.write_bytes(self.key + b'\0')
+            hashed.write_bytes(hashlib.sha256(b'q'*80).digest())
+            for same in (primary, copy, padded):
+                with self.assertRaisesRegex(ValueError, 'own key'):
+                    dispatcher.load_fallback_key(same, key)
+            with self.assertRaisesRegex(ValueError, 'own key'):
+                dispatcher.load_fallback_key(hashed, b'q'*80)
+            self.assertEqual(dispatcher.load_fallback_key(own, key), b'g'*32)
+
+    @unittest.skipUnless(hasattr(__import__('os'), 'getuid'), 'POSIX dispatcher')
+    def test_bad_fallback_key_refuses_before_lock_or_database(self):
+        from unittest import mock
+        root = Path(self.tmp.name)
+        (root / 'key').write_bytes(self.key)
+        (root / 'key').chmod(0o600)
+        config = {'repository': m.REPO, 'checkout': str(root), 'database': str(root / 'fresh.db'),
+                  'lock': str(root / 'dispatch.lock'), 'webhook_url': 'https://example.invalid/hook',
+                  'key_file': str(root / 'key'), 'fallback_webhook_url': 'https://example.invalid/fallback',
+                  'fallback_key_file': str(root / 'key')}
+        (root / 'dispatch.json').write_text(json.dumps(config), encoding='utf-8')
+        (root / 'dispatch.json').chmod(0o600)
+        with mock.patch.object(sys, 'argv', ['bug_dispatch.py', '--config', str(root / 'dispatch.json')]):
+            with self.assertRaises(SystemExit) as stop:
+                dispatcher.main()
+        self.assertEqual(stop.exception.code, 1)
+        self.assertFalse((root / 'dispatch.lock').exists())
+        self.assertFalse((root / 'fresh.db').exists())
+
+    def test_worker_policy_preserves_signed_fields_and_astra_high_child_target(self):
+        policy = Path(m.__file__).with_name('worker-policy.md').read_text(encoding='utf-8')
+        for field in ('id', 'lease', 'route'):
+            self.assertEqual(policy.count('{{body.' + field + '}}'), 1)
+        target = json.loads(policy.split('```json\n')[1].split('```')[0])
+        self.assertEqual(target, {'providerInstanceId': 'codex', 'model': ASTRA,
+                                  'options': {'reasoningEffort': 'high'}})
+        self.assertNotRegex(policy.lower(), r'\b(?:sol|opus|claude)\b')
+
+    def test_low_effort_start_on_the_route_model_proceeds_and_is_recorded(self):
+        self.send(self.body())
+        wakes, sender = self.fallback_wakes()
+        fallback = ('https://fallback.invalid/hook', b'f'*32)
+        dispatcher.dispatch(self.q, 'unused', self.key, self.now, sender(202), fallback)
+        eid, lease = wakes[0][2]['id'], wakes[0][2]['lease']
+        result = self.q.inspect(eid, lease, self.now + 30, 'primary', ASTRA, 'low', 'priority')
+        self.assertEqual(result['worker'], {'model': ASTRA, 'effort': 'low', 'service_tier': 'priority'})
+        # Later inspects keep the first record, and the started worker suppresses the fallback.
+        self.q.inspect(eid, lease, self.now + 60, 'primary', ASTRA, 'high')
+        with self.q.connect() as db:
+            row = db.execute('SELECT inspected,worker_model,worker_effort,worker_tier FROM dispatches').fetchone()
+        self.assertEqual(tuple(row), (self.now + 30, ASTRA, 'low', 'priority'))
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, self.now + 3600, sender(202), fallback), 'idle')
+        self.q.finish(eid, lease, self.now + 3600, 'duplicate: already fixed')
+
+    def test_wrong_model_stops_without_recording_so_the_fallback_still_runs(self):
+        self.send(self.body())
+        wakes, sender = self.fallback_wakes()
+        fallback = ('https://fallback.invalid/hook', b'f'*32)
+        dispatcher.dispatch(self.q, 'unused', self.key, self.now, sender(202), fallback)
+        eid, lease = wakes[0][2]['id'], wakes[0][2]['lease']
+        wrong_models = ('gpt-6.1-sol', 'claude-opus-5-5', 'gpt-6.2-astra', ASTRA + '-preview', '', None)
+        for model in wrong_models:
+            with self.assertRaises(ValueError):
+                self.q.inspect(eid, lease, self.now + 30, 'primary', model, 'high')
+        with self.q.connect() as db:
+            row = db.execute('SELECT inspected,worker_model,worker_effort FROM dispatches').fetchone()
+        self.assertEqual(tuple(row), (None, None, None))
+        after = self.now + dispatcher.FALLBACK_AFTER
+        self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, after, sender(202), fallback),
+                         'fallback-accepted')
+        for model in wrong_models:
+            with self.subTest(model=model), self.assertRaises(ValueError):
+                self.q.inspect(eid, lease, after, 'fallback', model, 'low', 'priority')
+        result = self.q.inspect(eid, lease, after, 'fallback', ASTRA, 'high')
+        self.assertEqual(result['worker'], {'model': ASTRA, 'effort': 'high', 'service_tier': None})
+        repeated = self.q.inspect(eid, lease, after + 1, 'fallback', ASTRA, 'low', 'priority')
+        self.assertEqual(repeated['worker'], result['worker'])
+
+    def test_model_options_must_be_short_plain_tokens(self):
+        self.send(self.body())
+        job = self.q.claim(self.now)
+        self.journal(job)
+        for effort, tier in (('high; rm -rf', None), ('x'*33, None), (None, 'Priority'), (None, 7)):
+            with self.subTest(effort=effort, tier=tier), self.assertRaises(ValueError):
+                self.q.inspect(job['id'], job['lease'], self.now, 'primary', ASTRA, effort, tier)
+        with self.q.connect() as db:
+            self.assertIsNone(db.execute('SELECT inspected FROM dispatches').fetchone()[0])
+
+    def test_route_cli_rejects_unknown_route(self):
+        self.send(self.body())
+        job = self.q.claim(self.now)
+        self.journal(job)
+        result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / 'automation/bug_intake.py'),
+                                 '--db', self.path, 'inspect', job['id'], job['lease'], '--route', 'other'],
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('invalid choice', result.stderr)
+
     def test_app_exception_shape_must_match(self):
         for change in (lambda p: p.pop('$exception_list'),
                        lambda p: p.update({'$exception_list': [{'type': 'Error', 'value': 'different'}]}),
@@ -517,7 +765,8 @@ class Intake(unittest.TestCase):
         for now in (self.now+1, self.now+7201, self.now+86400):
             self.assertEqual(dispatcher.dispatch(self.q, 'unused', self.key, now, sender), 'idle')
         self.assertEqual(len(calls), 1)
-        self.assertEqual(set(calls[0]), {'id', 'lease'})
+        self.assertEqual(set(calls[0]), {'id', 'lease', 'route'})
+        self.assertEqual(calls[0]['route'], 'primary')
         with self.q.connect() as db:
             self.assertEqual(db.execute('SELECT outcome FROM dispatches').fetchone()[0], 'uncertain')
             self.assertEqual(db.execute("SELECT count(*) FROM reports WHERE state='held'").fetchone()[0], 1)
@@ -709,6 +958,7 @@ class Intake(unittest.TestCase):
             cfg_file.write_text(json.dumps(['repository', 'checkout', 'database', 'lock', 'webhook_url', 'key_file']), encoding='utf-8')
             with self.assertRaises(ValueError):
                 dispatcher.load_config(cfg_file)
+            other_key = str(Path(self.tmp.name).resolve() / 'other.key')
             base_cfg = {
                 'repository': m.REPO,
                 'checkout': str(Path(self.tmp.name).resolve()),
@@ -721,10 +971,21 @@ class Intake(unittest.TestCase):
                 {'checkout': 123},
                 {'webhook_url': 456},
                 {'webhook_url': 'https://example.invalid/hook\r\nX-Injected: 1'},
+                {'fallback_webhook_url': 'https://example.invalid/fallback'},
+                {'fallback_key_file': str(Path(self.tmp.name).resolve() / 'fallback.key')},
+                {'fallback_webhook_url': 'http://example.invalid/fallback', 'fallback_key_file': other_key},
+                {'fallback_webhook_url': 'https://example.invalid/fallback', 'fallback_key_file': 'k'},
+                {'fallback_webhook_url': 'https://example.invalid/hook', 'fallback_key_file': other_key},
+                {'fallback_webhook_url': 'https://EXAMPLE.invalid:443/hook/', 'fallback_key_file': other_key},
             ):
                 cfg_file.write_text(json.dumps({**base_cfg, **override}), encoding='utf-8')
                 with self.subTest(override=override), self.assertRaises(ValueError):
                     dispatcher.load_config(cfg_file)
+            with_fallback = {**base_cfg, 'fallback_webhook_url': 'https://example.invalid/fallback',
+                             'fallback_key_file': str(Path(self.tmp.name).resolve() / 'fallback.key')}
+            for good in (base_cfg, with_fallback):
+                cfg_file.write_text(json.dumps(good), encoding='utf-8')
+                self.assertEqual(dispatcher.load_config(cfg_file), good)
 
         # 7. bug_dispatch.send defaults empty path to '/'
         fake_conn = mock.Mock()

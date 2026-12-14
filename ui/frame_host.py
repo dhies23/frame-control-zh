@@ -44,20 +44,30 @@ class HostError(RuntimeError):
 SSH_LINK_FAILED = re.compile(r"^(?:ssh: connect to host |ssh: Could not resolve hostname |banner exchange: |"
                              r"kex_exchange_identification: |mux_client_\w+: |client_loop: |"
                              r"Connection (?:closed|reset) by \S+ port \d+|Connection to \S+ closed by remote host\.|"
+                             # ssh's transport died mid-session (Windows: "Connection aborted")
+                             r"ssh_dispatch_run_fatal: Connection to \S+ port \d+: |"
                              r"close - IO is still pending on closed socket\.|"
+                             # the headset's sshd ended the session itself (a reboot, say)
+                             r"Received disconnect from \S+ port \d+:\d+: |Disconnected from \S+ port \d+|"
                              r"Connection timed out during banner exchange|Host key verification failed\.|"
                              r"No \S+ host key is known for |[^\n@:]{1,64}@\S+: Permission denied \()",
                              # a Windows user name may have spaces
                              re.M)
 
 
+def ssh_failed_exit(returncode):
+    """Whether this is ssh's own failure status rather than the remote command's: 255. When a
+    session drops, ssh exits -1, which Unix truncates to 255 but Windows reports as 4294967295."""
+    return returncode in (255, -1, 0xFFFFFFFF)
+
+
 def ssh_link_failed(returncode, stderr, stdout=""):
-    """Whether ssh failed to reach the headset: exit 255 plus its own words, or no remote output.
+    """Whether ssh failed to reach the headset: ssh's failure exit plus its own words, or no remote output.
 
     A remote command may itself exit 255, so any stdout or unrecognised stderr keeps it unmarked.
     A silent 255 is the mux/client failing before a remote command produced anything.
     """
-    return returncode == 255 and (bool(SSH_LINK_FAILED.search(stderr or "")) or not (stderr or stdout))
+    return ssh_failed_exit(returncode) and (bool(SSH_LINK_FAILED.search(stderr or "")) or not (stderr or stdout))
 
 
 def ssh_exit_message(returncode):
@@ -285,8 +295,14 @@ def open_terminal(argv, title="Frame Control"):
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise HostError(f"Couldn't open Terminal: {exc}") from None
         if r.returncode != 0:
-            # Usually macOS Automation consent for Terminal was denied.
-            raise HostError(f"Couldn't open Terminal: {r.stderr.strip()}")
+            # Usually macOS Automation consent for Terminal was denied (-1743 / -1744).
+            detail = r.stderr.strip()
+            hint = ("Check System Settings -> Privacy & Security -> Automation "
+                    "(allow Frame Control to control Terminal) and Privacy & Security -> "
+                    "Local Network (allow Frame Control to reach your headset).")
+            if detail:
+                raise HostError(f"Couldn't open Terminal: {detail}. {hint}")
+            raise HostError(f"Couldn't open Terminal. {hint}")
         return "Terminal"
     if WINDOWS:
         # `start` gives the command its own console window; cmd /k keeps it open.

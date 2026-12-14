@@ -110,6 +110,64 @@ class AssetAudit(unittest.TestCase):
         self.assertEqual(len(by_name), 12)
         self.assertEqual(expected, sums)
 
+    def test_public_cache_requires_current_files_and_complete_installer_evidence(self):
+        from test_publish_release import asset_audit
+        spec = importlib.util.spec_from_file_location("audit_gate", SCRIPT.with_name("verify-release-asset-audit.py"))
+        gate = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(gate)
+        assets, sums = release_assets()
+        release = {"id": 42, "tag_name": "v9.8.7", "body": "notes", "draft": False, "assets": assets}
+        manifest = {"version": "9.8.7", "page": "https://github.com/saphid/frame-control/releases/tag/v9.8.7",
+                    "notes": "notes", "assets": [{key: asset[key] for key in ("name", "size", "digest")}
+                                                  for asset in assets[:-1]]}
+        data = json.dumps(manifest).encode()
+        digest = hashlib.sha256(data).hexdigest()
+        assets.append({"id": 100, "name": "update.json", "size": len(data), "digest": "sha256:" + digest})
+        report = dict(asset_audit(release), draftAtAudit=False, updateManifest={
+            "version": "9.8.7", "installers": 10, "sha256": digest})
+        files = {99: sums, 100: data}
+
+        def download(command, *, stdout, **kwargs):
+            stdout.write(files[int(command[-1].split("/")[-1])])
+            return mock.Mock(returncode=0)
+
+        with mock.patch.object(audit.subprocess, "run", side_effect=download):
+            gate.verify(report, release, "v9.8.7", published=True)
+            for changed in (dict(report, updateManifest=None),
+                            dict(report, updateManifest=dict(report["updateManifest"], sha256="a" * 64)),
+                            dict(report, sha256sumsSha256="f" * 64),
+                            dict(report, assets=report["assets"][:-1])):
+                with self.assertRaises(ValueError):
+                    gate.verify(changed, release, "v9.8.7", published=True)
+            for changed in (dict(release, body="edited"),
+                            dict(release, assets=assets[1:]),
+                            dict(release, assets=assets + [dict(assets[-1], id=101)]),
+                            dict(release, assets=[dict(assets[0], size=42), *assets[1:]]),
+                            dict(release, assets=[*assets[:-1], dict(assets[-1], digest=None)])):
+                with self.assertRaises(ValueError):
+                    gate.verify(report, changed, "v9.8.7", published=True)
+            for asset_id, contents in files.items():
+                with mock.patch.dict(files, {asset_id: b"x" * len(contents)}), self.assertRaisesRegex(
+                        ValueError, "SHA-256 differs"):
+                    gate.verify(report, release, "v9.8.7", published=True)
+
+    def test_draft_audit_ignores_only_one_leftover_manifest(self):
+        assets, sums = release_assets()
+        manifest = {"id": 100, "name": "update.json", "size": 1, "digest": None}
+        selected, expected = audit.validate_assets({"draft": True, "assets": [manifest, *assets]})
+        self.assertEqual(set(selected), set(audit.INSTALLERS) | {"SHA256SUMS"})
+        self.assertEqual(expected, sums)
+        for invalid in ([manifest, *assets, dict(manifest, id=101)],
+                        [manifest, *assets, dict(manifest, name="extra")],
+                        [manifest, *assets[1:]], [manifest, *assets[:-1]],
+                        [manifest, assets[1], *assets[1:]],
+                        [manifest, dict(assets[0], digest=None), *assets[1:]],
+                        [dict(manifest, id=assets[0]["id"]), *assets]):
+            with self.subTest(invalid=invalid), self.assertRaises(audit.AuditError):
+                audit.validate_assets({"draft": True, "assets": invalid})
+        with self.assertRaises(audit.AuditError):
+            audit.validate_assets({"draft": False, "assets": [manifest, *assets]})
+
     def test_missing_duplicate_and_unhashed_assets_fail(self):
         assets, _ = release_assets()
         variants = (

@@ -72,19 +72,20 @@ const key=location.hash.slice(1)||(()=>{try{return sessionStorage.getItem('frame
 if(key)try{sessionStorage.setItem('frameHeadsetKey',key);}catch(_){}
 history.replaceState(null,'',location.pathname);
 const byId=id=>document.getElementById(id);
-let latestStatus=null, activeExtension=null, recordBusy=false;
+let latestStatus=null, activeExtension=null, recordBusy=false, statusInFlight=0;
 async function api(path,body){const response=await fetch(path,{method:body?'POST':'GET',
   headers:{'X-Frame-UI':key,'Content-Type':'application/json'},body:body?JSON.stringify(body):undefined});
   const data=await response.json();if(!response.ok){const error=Error(data.error||'Frame 请求失败');
     error.status=response.status;throw error;}return data;}
-async function refresh(){try{const status=latestStatus=await api('/api/status');
+async function refresh(){statusInFlight++;try{const status=latestStatus=await api('/api/status');
   byId('battery').textContent=status.battery?.percent==null?'不可用':`${status.battery.percent}%`;
   const free=status.disk?.home?.free;
   byId('storage').textContent=Number.isFinite(free)?`${(free/1e9).toFixed(1)} GB`:'不可用';
   byId('steamvr').textContent=status.services?.steamvr?'运行中':'不可用';
-  byId('message').textContent=`Frame OS ${status.os?.version||'unknown'} · Updated ${new Date().toLocaleTimeString()}`;
+  byId('message').textContent=`Frame OS ${status.os?.version||'unknown'} · 更新于 ${new Date().toLocaleTimeString()}`;
   renderLargeStatus(status);
-  }catch(error){latestStatus=null;byId('message').textContent=error.message;renderLargeStatus(null,error.message);}}
+  }catch(error){latestStatus=null;byId('message').textContent=error.message;renderLargeStatus(null,error.message);}
+  finally{statusInFlight--;}}
 function renderLargeStatus(status,error=''){
   const battery=status?.battery?.percent;
   byId('bigBattery').textContent=Number.isFinite(battery)?`${battery}%`:'不可用';
@@ -94,8 +95,8 @@ function renderLargeStatus(status,error=''){
   const free=status?.disk?.home?.free;
   byId('bigStorage').textContent=Number.isFinite(free)?`${(free/1e9).toFixed(1)} GB`:'不可用';
   byId('bigStorage').className='value'+(Number.isFinite(free)&&free<5e9?' warn':'');
-  byId('bigOs').textContent=status?.os?.version||'未知';
-  byId('bigStatusMessage').textContent=error||`只读状态 · Frame OS 构建 ${status?.os?.build||'unknown'} · Updated ${new Date().toLocaleTimeString()}。此视图不诊断崩溃。`;
+  byId('bigOs').textContent=status?.os?.version||'Unknown';
+  byId('bigStatusMessage').textContent=error||`只读状态 · Frame OS 构建 ${status?.os?.build||'unknown'} · 更新于 ${new Date().toLocaleTimeString()}。此视图不诊断崩溃。`;
 }
 async function act(action){const button=byId(action==='game-mode'?'gameMode':'screenshot');button.disabled=true;
   try{const result=await api('/api/headset/quick',{action});byId('actionStatus').textContent=result.message;}
@@ -252,7 +253,7 @@ async function deckyChange(action,plugin){if(deckyBusy)return;
   if(deckyUnknownResult){deckyJobView('未知的插件变动',
     '请刷新插件确认安装状态，再开始下一次变动。',null);return;}
   if(deckyJobPending()){
-    deckyJobView('上一次插件变动','开始下一次插件变动前请先检查结果。',null,true);
+    deckyJobView('上一个插件变更','开始下一次插件变动前请先检查结果。',null,true);
     return;
   }
   if(!deckyState||!deckyState.managed||(action!=='remove'&&(!deckyState.running||plugin.root||plugin.compatibility?.blockInstall)))return;
@@ -279,7 +280,7 @@ async function deckyChange(action,plugin){if(deckyBusy)return;
     clearDeckyJob();
     if(panelNote)byId('deckyJobStatus').textContent+=panelNote;
   }catch(error){if(!accepted&&error.status>=400&&error.status<500)clearDeckyJob();
-    deckyJobView(`${action} ${plugin.name}`,`Error: ${error.message}${panelNote}`,null,true);}
+    deckyJobView(`${action} ${plugin.name}`,`错误： ${error.message}${panelNote}`,null,true);}
   finally{await refreshDecky();deckyBusy=false;byId('deckyJobCheck').disabled=false;renderDeckyInstalled();showDeckyStore();}
 }
 async function checkDeckyJob(){const saved=savedDeckyJob();
@@ -288,7 +289,7 @@ async function checkDeckyJob(){const saved=savedDeckyJob();
   deckyBusy=true;byId('deckyJobCheck').hidden=true;byId('deckyJobCheck').disabled=true;
   renderDeckyInstalled();showDeckyStore();
   try{await followDeckyJob(saved.job,saved.action,saved.name);clearDeckyJob();}
-  catch(error){deckyJobView(`${saved.action} ${saved.name}`,`Error: ${error.message}`,null,true);}
+  catch(error){deckyJobView(`${saved.action} ${saved.name}`,`错误： ${error.message}`,null,true);}
   finally{await refreshDecky();deckyBusy=false;byId('deckyJobCheck').disabled=false;renderDeckyInstalled();showDeckyStore();}}
 byId('deckyJobCheck').onclick=checkDeckyJob;
 let frameyLoadTimer=null;
@@ -559,5 +560,5 @@ window.addEventListener('message',event=>{if(!activeExtension||event.source!==by
   else return;event.source.postMessage({type:'frame-control:response',id:request.id,value},'*');});
 refresh();refreshGames();refreshRecord();refreshExtensions();refreshDecky();
 checkDeckyJob();
-setInterval(()=>{if(!document.hidden){refresh();refreshRecord();}},15000);
+setInterval(()=>{if(!document.hidden){if(!statusInFlight)refresh();refreshRecord();}},15000);
 </script></body></html>

@@ -26,16 +26,30 @@ function detectPlatform() {
 }
 
 const platform = detectPlatform();
+const platformName = platform ? { mac: "macOS", windows: "Windows", linux: "Linux" }[platform] : null;
 const hero = document.getElementById("hero-download");
 if (hero && platform) {
   hero.href = `#download-${platform}`;
-  const name = { mac: "macOS", windows: "Windows", linux: "Linux" }[platform];
-  hero.querySelector("[data-label]").textContent = `Choose a ${name} download`;
+  hero.querySelector("[data-label]").textContent = `Choose a ${platformName} download`;
 }
 const card = platform && document.querySelector(`.dl[data-os="${platform}"]`);
 if (card) {
   card.classList.add("mine");
   card.querySelector(".tag").hidden = false;
+}
+if (platform) {
+  for (const el of document.querySelectorAll("[data-download-cta]")) {
+    el.href = `/#download-${platform}`;
+    const label = el.querySelector("[data-label]");
+    if (label) label.textContent = `Choose a ${platformName} download`;
+  }
+  for (const el of document.querySelectorAll("[data-os-badge]")) {
+    el.textContent = `${platformName} detected`;
+    el.hidden = false;
+  }
+  for (const el of document.querySelectorAll(`[data-os-link="${platform}"]`)) {
+    el.classList.add("mine");
+  }
 }
 
 // Keep linked opening instructions visible, including direct FAQ deep links.

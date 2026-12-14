@@ -4,6 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const cc = require('../ui/control-center.js');
+const ConnectionUI = require('../ui/connection-ui.js');
+const StoreUI = require('../ui/store-ui.js');
 
 const sample = () => ({time:Date.now()/1000, hostname:'Test Frame', battery:{percent:99,status:'Discharging',watts:0,tempC:33,health:'Good'},
   power:{type:'C PD [PD_PPS]',watts:18}, disk:{home:{total:256*1073741824,free:128*1073741824}},
@@ -40,56 +42,97 @@ const flush = async () => { for(let i=0;i<12;i++)await Promise.resolve(); };
 // bootstrap, including the real Home-to-Control status handoff. Only unrelated
 // rendering helpers, timers and transport are stubbed.
 function sharedPage({productionApi=false} = {}) {
-  const f=fixture(), requests=[], writes=[], notifications=[], host=deferred(), job=deferred();
+  const f=fixture(), requests=[], statusRequests=[], writes=[], notifications=[], host=deferred(), job=deferred();
   let now=0;
+  const HOST = { computer: 'computer' };
+  const installing = new Set();
   const context={document:f.document,FrameControlCenter:cc,performance:{now:()=>now},
-    window:{frameApp:{setUpConnection(){},notify:async(message,request)=>{notifications.push({message,request});}}},
-    Date,setInterval,clearInterval,setTimeout:()=>1,clearTimeout(){},$:f.element,QUICK:[],installing:new Set(),
+    window:{connDevice:'frame-a',frameApp:{setUpConnection(){},notify:async(message,request)=>{notifications.push({message,request});}}},
+    Date,setInterval,clearInterval,setTimeout:()=>1,clearTimeout(){},$:f.element,QUICK:[],installing,HOST,
     battery(){},setVolume(){},renderHome(){},gb:String,dur:String,esc:String,meter(){},toast(){},
-    runJob(title,id){context.installing.add(id);return job.promise;},
+    runJob(title,id){installing.add(id);return job.promise;},
     api:(path,body,device)=>{
       if(path==='/api/host')return host.promise;
       if(path==='/api/status'){const request=deferred();requests.push(request);return request.promise;}
       writes.push({path,body,device});return Promise.resolve({message:'Volume updated'});
-    },renderPerformance(){},setConn(){},setOnline(ok){vm.runInContext(`online = ${ok}`,context);},log(){},failed(){},
-    watchConnection(){context.watched=true;}};
+    },renderPerformance(){},log(){},failed(){}};
   vm.createContext(context);
-  const stateDeclaration=pageSource.match(/let state = null[^\n]*/)[0];
-  vm.runInContext(stateDeclaration+'\nlet online = true, devGen = 1, comfortActive = false; const HOST = {computer:"computer"}; window.connDevice="frame-a";',context);
-  // Load the real alert state machine and DOM wiring used by render, refresh,
-  // setOnline and onConnection; do not stub away their lifecycle behavior.
-  const batteryStart=pageSource.indexOf('class DesktopBatteryAlert'),batteryEnd=pageSource.indexOf('// ---- battery ----',batteryStart);
-  vm.runInContext(pageSource.slice(batteryStart,batteryEnd),context);
-  const refreshStart=pageSource.indexOf('let refreshing = null'),refreshEnd=pageSource.indexOf('// ---- our VR HUD',refreshStart);
-  const renderStart=pageSource.indexOf('function render(s) {'),renderEnd=pageSource.indexOf('// ---- view ----',renderStart);
-  vm.runInContext(pageSource.slice(renderStart,renderEnd)+pageSource.slice(refreshStart,refreshEnd),context);
-  if(productionApi) {
-    // Keep api/onConnection/setOnline intact: defer fetch itself, not api(), so
-    // rejection classification and the real switch/reset notifications run.
+  vm.runInContext('let state = null, stateReceivedAt = null, stateRead = {valid: false, error: null}, online = true, devGen = 1, volTimer = null;', context);
+  const shared = {
+    get state() { return vm.runInContext('state', context); }, set state(v) { context._v = v; vm.runInContext('state = _v', context); },
+    get stateReceivedAt() { return vm.runInContext('stateReceivedAt', context); }, set stateReceivedAt(v) { context._v = v; vm.runInContext('stateReceivedAt = _v', context); },
+    get stateRead() { return vm.runInContext('stateRead', context); }, set stateRead(v) { context._v = v; vm.runInContext('stateRead = _v', context); },
+    get online() { return vm.runInContext('online', context); }, set online(v) { context._v = v; vm.runInContext('online = _v', context); },
+    get devGen() { return vm.runInContext('devGen', context); }, set devGen(v) { context._v = v; vm.runInContext('devGen = _v', context); },
+    get volTimer() { return vm.runInContext('volTimer', context); }, set volTimer(v) { context._v = v; vm.runInContext('volTimer = _v', context); },
+    statusReady: true, telemetryReady: false, jobsRunning: 0, runningGames: [], runningSeq: 0, titlesSeq: 0,
+  };
+  if (productionApi) {
     context.fetch=(path,opts)=>{
       if(path==='/api/host')return host.promise.then(data=>({ok:true,status:200,json:async()=>data}));
-      const request=deferred();request.path=path;request.opts=opts;requests.push(request);return request.promise;
+      const request=deferred();request.path=path;request.opts=opts;requests.push(request);
+      if(path==='/api/status')statusRequests.push(request);
+      return request.promise;
     };
-    Object.assign(context,{renderPill(){},renderConnDlg(){},renderBanner(){},viaText(){},netLabel(){},
-      padReset(){},ctrlReset(){},resetShots(){},resetClips(){},closeDevPop(){},loadDevices(){},renderDevices(){},renderTests(){},reloadAll(){},checkContactPrompt(){}});
-    vm.runInContext(`const UI_KEY = 'test-only';
-      const link = {s:null,device:'frame-a',phase:'connected',rev:0,net:null};
-      const disp = {}, gm = {seq:0}, cat = {}, wi = {}, sourceState = {jobs:new Map(),detail:null,detailRequest:0};
-      let viewGen = 0, lastImg = null, lastShot = null, androidApps = [], androidSeq = 0, titlesSeq = 0, runningGames = [], runningSeq = 0, page = 'control';
-      const androidPending = new Set();`,context);
     const apiStart=pageSource.indexOf('const HEADSET_FREE ='),apiEnd=pageSource.indexOf('// What a panel shows',apiStart);
-    const onlineStart=pageSource.indexOf('function setOnline('),onlineEnd=pageSource.indexOf('function reloadAll()',onlineStart);
-    const connectionStart=pageSource.indexOf('function onConnection('),connectionEnd=pageSource.indexOf('// Read the event stream',connectionStart);
-    vm.runInContext(pageSource.slice(apiStart,apiEnd)+pageSource.slice(onlineStart,onlineEnd)+pageSource.slice(connectionStart,connectionEnd),context);
+    vm.runInContext('const UI_KEY = "test-only";\n' + pageSource.slice(apiStart,apiEnd), context);
   }
-  const installStart=pageSource.indexOf('function installFlatpak(id) {'),installEnd=pageSource.indexOf('$("fpInstall").onclick',installStart);
-  vm.runInContext(pageSource.slice(installStart,installEnd),context);
+  const connUI = ConnectionUI.mount({
+    document: f.document,
+    window: context.window,
+    $: f.element,
+    esc: String,
+    HOST,
+    performance: context.performance,
+    setTimeout: () => 1,
+    clearTimeout() {},
+    api: (...a) => context.api(...a),
+    render: s => context.render(s),
+    renderPerformance: () => context.renderPerformance(),
+    shared,
+    startPolling: false,
+  });
+  connUI.link.device = 'frame-a';
+  connUI.link.phase = 'connected';
+  connUI.link.rev = 0;
+  connUI.link.live = true;
+  connUI.watchConnection = () => { context.watched = true; };
+  const storeUI = StoreUI.mount({
+    document: f.document,
+    window: context.window,
+    $: f.element,
+    esc: String,
+    api: (...a) => context.api(...a),
+    runJob: (...a) => context.runJob(...a),
+    installing,
+    shared,
+    bind: false,
+    hooks: {
+      refresh: () => connUI.refresh(),
+      render: s => context.render(s),
+    },
+  });
+  Object.assign(context, {
+    connUI,
+    storeUI,
+    desktopBattery: connUI.desktopBattery,
+    desktopBatterySample: b => connUI.desktopBatterySample(b),
+    setOnline: (ok, why) => connUI.setOnline(ok, why),
+    refresh: () => connUI.refresh(),
+    refreshAfterAudio: () => connUI.refreshAfterAudio(),
+    onConnection: s => connUI.onConnection(s),
+    setUpActive: () => connUI.setUpActive(),
+    renderFirstDay: s => storeUI.renderFirstDay(s),
+    installFlatpak: id => storeUI.installFlatpak(id),
+  });
+  const renderStart=pageSource.indexOf('function render(s) {'),renderEnd=pageSource.indexOf('// ---- controls ----',renderStart);
+  vm.runInContext(pageSource.slice(renderStart,renderEnd),context);
   const hostStart=pageSource.lastIndexOf('api("/api/host").then(h =>'),hostEnd=pageSource.indexOf('</script>',hostStart);
   vm.runInContext(pageSource.slice(hostStart,hostEnd),context);
   const bootstrapStart=pageSource.indexOf('window.frameControlCenter = FrameControlCenter.mount('),bootstrapEnd=pageSource.indexOf('</script>',bootstrapStart);
-  return {...f,context,requests,writes,notifications,host,setNow(value){now=value;},refresh:()=>vm.runInContext('refresh()',context),
-    switchHeadset:()=>vm.runInContext('onConnection({now:Date.now()/1000,phase:"connected",devices_rev:0,device:{id:"frame-b",name:"Second Frame"}})',context),
-    installFlatpak:()=>vm.runInContext('installFlatpak("test.app")',context),
+  return {...f,context,connUI,storeUI,requests,statusRequests,writes,notifications,host,setNow(value){now=value;},refresh:()=>connUI.refresh(),
+    switchHeadset:()=>connUI.onConnection({now:Date.now()/1000,phase:'connected',devices_rev:0,device:{id:'frame-b',name:'Second Frame'}}),
+    installFlatpak:()=>storeUI.installFlatpak('test.app'),
     mount(){vm.runInContext(pageSource.slice(bootstrapStart,bootstrapEnd),context);return context.window.frameControlCenter;}};
 }
 const response = data => ({ok:true,status:200,json:async()=>data});
@@ -139,13 +182,13 @@ for(const rejection of ['transport','body'])for(const delayedMount of [false,tru
       f.requests[0].resolve({ok:true,status:200,json:()=>body.promise});await flush();
     }
     f.switchHeadset();
-    assert.equal(f.requests.length,2,'real connected B callback starts its own status fetch');
+    assert.equal(f.statusRequests.length,2,'real connected B callback starts its own status fetch');
     const next=sample();next.hostname='Second Frame';next.battery.percent=20;next.volume.level=.2;
-    f.requests[1].resolve(response(next));await flush();
+    f.statusRequests[1].resolve(response(next));await flush();
     const receipt=vm.runInContext('stateReceivedAt',f.context);
     assert.equal(vm.runInContext('stateRead.valid && online && devGen === 2',f.context),true);
     if(!delayedMount)assert.equal(f.element('metric-battery').textContent,'20%');
-    (rejection==='body' ? body : f.requests[0]).reject(Error('Old A request failed'));await old;
+    (rejection==='body' ? body : f.statusRequests[0]).reject(Error('Old A request failed'));await old;
     assert.equal(vm.runInContext('stateRead.valid',f.context),true,'A must not invalidate B');
     assert.equal(vm.runInContext('stateRead.error',f.context),null);
     assert.equal(vm.runInContext('stateReceivedAt',f.context),receipt);
@@ -158,11 +201,11 @@ for(const rejection of ['transport','body'])for(const delayedMount of [false,tru
       assert.doesNotMatch(f.element('ccSampleState').textContent,/No live sample|local server|Old A/);
     };
     assertB();vm.runInContext('render(state)',f.context);assertB();
-    assert.equal(f.requests.length,2,'preservation and redraw need no recovery poll');
+    assert.equal(f.statusRequests.length,2,'preservation and redraw need no recovery poll');
     // An ordinary failure on B must still invalidate the current sample.
     const failed=f.refresh();
-    if(rejection==='body')f.requests[2].resolve({ok:true,status:200,json:async()=>{throw Error('B body failed');}});
-    else f.requests[2].reject(Error('B transport failed'));
+    if(rejection==='body')f.statusRequests[2].resolve({ok:true,status:200,json:async()=>{throw Error('B body failed');}});
+    else f.statusRequests[2].reject(Error('B transport failed'));
     await failed;
     assert.equal(vm.runInContext('stateRead.valid',f.context),false);
     assert.equal(f.element('metric-battery').textContent,'Unavailable');

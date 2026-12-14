@@ -161,6 +161,98 @@ class TerminalRpcTiming(unittest.TestCase):
         self.assertEqual(report['events'][0]['phase'], 'migration-4')
         self.assertNotIn('never retain', json.dumps(report))
 
+    def test_pre_import_and_socket_listening_capture_bounded_self_proc_stats(self):
+        import os
+        import sys
+        scope = TerminalStartupObserver().helper()
+        output = io.StringIO()
+        with redirect_stdout(output):
+            scope['record']('module-import-started')
+            scope['record']('migration-started')
+            scope['record']('socket-listening')
+        events = [json.loads(line.split('=', 1)[1]) for line in output.getvalue().splitlines()]
+        self.assertEqual([e['phase'] for e in events],
+                         ['module-import-started', 'migration-started', 'socket-listening'])
+        self.assertNotIn('startTicks', events[1])
+        if sys.platform.startswith('linux'):
+            for event in (events[0], events[2]):
+                self.assertEqual(event['ppid'], os.getppid())
+                self.assertIs(type(event['startTicks']), int)
+                self.assertGreater(event['startTicks'], 0)
+                self.assertIs(type(event['userTicks']), int)
+                self.assertGreaterEqual(event['userTicks'], 0)
+                self.assertIs(type(event['systemTicks']), int)
+                self.assertGreaterEqual(event['systemTicks'], 0)
+                self.assertGreaterEqual(event['threadCount'], 1)
+                self.assertGreater(event['clockTicksPerSecond'], 0)
+
+    def test_startup_events_retains_valid_cpu_fields_and_drops_invalid_types(self):
+        read = lifecycle_helpers()['startup_events']
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary)/'runtime.log'
+            good = dict(phase='module-import-started', pid=42, monotonicNs=100,
+                        ppid=10, startTicks=500, userTicks=12, systemTicks=4,
+                        threadCount=1, clockTicksPerSecond=100, secret='never-keep')
+            bad = dict(phase='socket-listening', pid=42, monotonicNs=200,
+                       ppid=True, startTicks=-1, userTicks='9', systemTicks=1.5,
+                       threadCount=2)
+            path.write_text('\n'.join([
+                'FRAMEY_TERMINAL_STARTUP_JSON=' + json.dumps(good),
+                'FRAMEY_TERMINAL_STARTUP_JSON=' + json.dumps(bad),
+            ]) + '\n')
+            report = read(path)
+        self.assertEqual(report['events'][0], dict(
+            phase='module-import-started', pid=42, monotonicNs=100,
+            ppid=10, startTicks=500, userTicks=12, systemTicks=4,
+            threadCount=1, clockTicksPerSecond=100))
+        self.assertEqual(report['events'][1], dict(
+            phase='socket-listening', pid=42, monotonicNs=200, threadCount=2))
+        self.assertNotIn('never-keep', json.dumps(report))
+
+    def test_startup_observer_remains_passive_and_includes_startup_timing_on_rpc_failure(self):
+        lifecycle_source = (ROOT/'tests/decky-runtime/terminal_lifecycle.py').read_text()
+        check_source = (ROOT/'tests/decky-runtime/check.py').read_text()
+        self.assertNotIn('socket_listening_ready', lifecycle_source)
+        self.assertNotIn('socket_listening_ready', check_source)
+        tree = ast.parse(lifecycle_source)
+        nodes = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        import time
+        from unittest.mock import patch
+        failure = asyncio.TimeoutError('first rpc timeout')
+        calls = []
+        class Client:
+            sequence = 0
+            def __init__(self, name, transcript): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *_): pass
+            async def call(self, method):
+                calls.append(method)
+                self.sequence += 1
+                raise failure
+        stderr = io.StringIO()
+        scope = dict(
+            json=json, time=time, asyncio=asyncio, Path=Path, Client=Client,
+            os=SimpleNamespace(getuid=lambda: 1100),
+            sys=SimpleNamespace(stderr=stderr),
+            startup_events=lambda _: dict(events=[]),
+            startup_processes=lambda pid: dict(parentPid=pid, processes=[]),
+            observe_initial_timeout=lambda *_: dict(
+                originalFailureRetained=True, qualificationPassed=False, newRpcIssued=False),
+        )
+        exec(compile(ast.Module(body=nodes, type_ignores=[]), 'terminal_lifecycle.py', 'exec'), scope)
+        timing = dict(loaderSpawnMonotonicNs=10, discoveryMonotonicNs=25, discoveryBudgetSeconds=20)
+        with patch.object(Path, 'exists', return_value=False):
+            with self.assertRaises(asyncio.TimeoutError) as caught:
+                scope['probe']('Terminal', Path('/home/tester'), SimpleNamespace(pid=77, poll=lambda: None), [],
+                               discovery_ns=25, startup_timing=timing)
+        self.assertIs(caught.exception, failure)
+        self.assertEqual(calls, ['get_terminals'])
+        line = next(line for line in stderr.getvalue().splitlines()
+                    if line.startswith('FRAMEY_TERMINAL_RPC_FAILURE_JSON='))
+        payload = json.loads(line.split('=', 1)[1])
+        self.assertEqual(payload['startupTiming'], timing)
+        self.assertEqual(payload['discoveryMonotonicNs'], 25)
+
 
 if __name__ == '__main__':
     unittest.main()

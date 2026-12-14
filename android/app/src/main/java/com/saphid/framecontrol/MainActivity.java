@@ -1,39 +1,42 @@
 package com.saphid.framecontrol;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
-import android.content.ContentValues;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
 import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Environment;
-import android.provider.MediaStore;
+import android.provider.DocumentsContract;
 import android.text.InputType;
-import android.util.Base64;
-import android.view.Gravity;
 import android.view.View;
-import android.view.ViewGroup;
-import android.webkit.JsPromptResult;
 import android.webkit.JsResult;
+import android.webkit.RenderProcessGoneDetail;
+import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.webkit.WebResourceRequest;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.webkit.WebMessageCompat;
 import androidx.webkit.WebViewCompat;
@@ -42,61 +45,145 @@ import androidx.webkit.WebViewFeature;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.OutputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-/** Android phone shell for the same Frame-hosted page used by the iOS and desktop apps. */
+/** Android companion shell for the same Frame-hosted page used by the iOS and desktop apps. */
 public final class MainActivity extends Activity {
     private static final int BACKGROUND = Color.rgb(14, 20, 27);
     private static final int PANEL = Color.rgb(25, 34, 45);
     private static final int TEXT = Color.rgb(238, 244, 251);
     private static final int MUTED = Color.rgb(159, 176, 195);
+    private static final int ERROR = Color.rgb(255, 140, 140);
     private static final int BLUE = Color.rgb(47, 115, 220);
+    private static final int SUBTLE_BTN = Color.rgb(42, 54, 68);
     private static final String NOTIFICATIONS = "frame-control-local";
     private static final int PICK_FILE = 71;
+    private static final int PICK_FOLDER = 73;
+    private static final int CREATE_DOWNLOAD_DOC = 74;
+
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final ExecutorService saveWorker = Executors.newSingleThreadExecutor();
+    private final ExecutorService downloadWorker = Executors.newSingleThreadExecutor();
+    private final AtomicBoolean checkingResume = new AtomicBoolean(false);
+
     private SshFrame frame;
     private WebView web;
+    private NativeSaves saves;
+    private OriginPolicy originPolicy;
     private ValueCallback<Uri[]> fileCallback;
+    private List<String> fileAcceptTokens = Collections.emptyList();
+    private int filePickerGeneration;
+    private PendingSafDownload pendingSafDownload;
     private EditText hostField;
     private EditText userField;
     private EditText passwordField;
-    private int generation;
+    private volatile int generation;
     private int localPort;
+    private boolean pausedOnce;
+    private OnBackInvokedCallback backCallback;
+
+    private static final class PendingSafDownload {
+        final String url;
+        final String fileName;
+        final String mimeType;
+        final int generation;
+
+        PendingSafDownload(String url, String fileName, String mimeType, int generation) {
+            this.url = url;
+            this.fileName = fileName;
+            this.mimeType = mimeType;
+            this.generation = generation;
+        }
+    }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setStatusBarColor(BACKGROUND);
         getWindow().setNavigationBarColor(BACKGROUND);
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback = this::handleBackNavigation;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
                 && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
             String host = getPreferences(MODE_PRIVATE).getString("host", "");
-            if (!host.isEmpty()) { showMessage("Connecting to your Frame…"); connect(host,
-                    getPreferences(MODE_PRIVATE).getString("user", "steamos"), null); }
-            else showSetup(null);
-        } else showMessage("Android System WebView needs an update before Frame Control can open securely.");
+            if (!host.isEmpty()) {
+                String user = getPreferences(MODE_PRIVATE).getString("user", "steamos");
+                showConnecting("Connecting to " + host + "…");
+                connect(host, user, null, true);
+            } else {
+                showSetup(null);
+            }
+        } else {
+            showMessage("Frame Control",
+                    "Android System WebView needs an update before Frame Control can open securely.", false);
+        }
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        pausedOnce = true;
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        if (!pausedOnce || frame == null || web == null) return;
+        final SshFrame activeFrame = frame;
+        final int mine = generation;
+        if (!checkingResume.compareAndSet(false, true)) return;
+        worker.execute(() -> {
+            try {
+                boolean alive = activeFrame.isAlive();
+                if (!alive && mine == generation) {
+                    String host = getPreferences(MODE_PRIVATE).getString("host", "");
+                    String user = getPreferences(MODE_PRIVATE).getString("user", "steamos");
+                    runOnUiThread(() -> {
+                        if (mine != generation || host.isEmpty()) return;
+                        showConnecting("Reconnecting to " + host + "…");
+                        connect(host, user, null, true);
+                    });
+                }
+            } finally {
+                checkingResume.set(false);
+            }
+        });
     }
 
     private int dp(int n) { return Math.round(n * getResources().getDisplayMetrics().density); }
+
     private TextView label(String text, int size, int color) {
         TextView view = new TextView(this);
-        view.setText(text); view.setTextSize(size); view.setTextColor(color);
+        view.setText(text);
+        view.setTextSize(size);
+        view.setTextColor(color);
         return view;
     }
+
     private EditText field(String hint, String value, boolean secret) {
         EditText view = new EditText(this);
-        view.setHint(hint); view.setText(value); view.setSingleLine(true);
-        view.setTextColor(TEXT); view.setHintTextColor(MUTED);
+        view.setHint(hint);
+        view.setText(value);
+        view.setSingleLine(true);
+        view.setTextColor(TEXT);
+        view.setHintTextColor(MUTED);
         view.setInputType(secret ? InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
                 : InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
         view.setPadding(dp(12), dp(12), dp(12), dp(12));
         view.setBackgroundColor(PANEL);
         return view;
     }
+
     private LinearLayout stack() {
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -104,58 +191,100 @@ public final class MainActivity extends Activity {
         root.setBackgroundColor(BACKGROUND);
         return root;
     }
+
     private void add(LinearLayout root, View view, int marginTop) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
-        params.topMargin = dp(marginTop); root.addView(view, params);
+        params.topMargin = dp(marginTop);
+        root.addView(view, params);
     }
-    private Button button(String text, Runnable action) {
+
+    private Button button(String text, int color, Runnable action) {
         Button view = new Button(this);
-        view.setText(text); view.setTextColor(TEXT); view.setBackgroundTintList(
-                android.content.res.ColorStateList.valueOf(BLUE));
+        view.setText(text);
+        view.setTextColor(TEXT);
+        view.setBackgroundTintList(ColorStateList.valueOf(color));
         view.setOnClickListener(v -> action.run());
         return view;
     }
-    private void showMessage(String message) {
-        LinearLayout root = stack();
-        add(root, label("Frame Control", 25, TEXT), 0);
-        add(root, label(message, 16, MUTED), 24);
-        setContentView(root);
+
+    private Button button(String text, Runnable action) {
+        return button(text, BLUE, action);
     }
+
+    private void showScrollable(LinearLayout root) {
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFillViewport(true);
+        scroll.addView(root);
+        setContentView(scroll);
+    }
+
+    private void showMessage(String title, String message, boolean showSetupButton) {
+        LinearLayout root = stack();
+        add(root, label(title, 25, TEXT), 0);
+        add(root, label(message, 16, MUTED), 20);
+        if (showSetupButton) {
+            add(root, button("Connection setup", SUBTLE_BTN, () -> showSetup(null)), 24);
+        }
+        showScrollable(root);
+    }
+
+    private void showConnecting(String message) {
+        showMessage("Frame Control", message, true);
+    }
+
+    private void showReconnect(String headline, String detail, String host, String user) {
+        ++generation;
+        closeFrame();
+        LinearLayout root = stack();
+        add(root, label(headline, 25, TEXT), 0);
+        add(root, label(detail, 15, ERROR), 16);
+        add(root, label(ConnectionMessages.WAITING_GUIDANCE, 14, MUTED), 16);
+        add(root, button("Try again", () -> {
+            showConnecting("Connecting to " + host + "…");
+            connect(host, user, null, true);
+        }), 24);
+        add(root, button("Connection setup", SUBTLE_BTN, () -> showSetup(null)), 12);
+        showScrollable(root);
+    }
+
     private void showSetup(String error) {
         ++generation;
         closeFrame();
         LinearLayout root = stack();
-        add(root, label("Connect to your Steam Frame", 25, TEXT), 0);
-        add(root, label("The Frame and this phone need to be on the same network. Enable Developer Mode and set a user password on the headset.", 15, MUTED), 12);
-        if (error != null) add(root, label(error, 15, Color.rgb(255, 140, 140)), 18);
+        add(root, label(ConnectionMessages.SETUP_TITLE, 25, TEXT), 0);
+        add(root, label(ConnectionMessages.SETUP_SUBTITLE, 15, MUTED), 12);
+        if (error != null) add(root, label(error, 15, ERROR), 18);
         String savedHost = getPreferences(MODE_PRIVATE).getString("host", "frame.local");
         String savedUser = getPreferences(MODE_PRIVATE).getString("user", "steamos");
-        hostField = field("Frame address", savedHost, false);
+        hostField = field(ConnectionMessages.SETUP_HOST_HINT, savedHost, false);
         userField = field("Frame user", savedUser, false);
-        passwordField = field("Developer password", "", true);
-        add(root, hostField, 24); add(root, userField, 10); add(root, passwordField, 10);
-        add(root, label("On first connection, confirm the Frame's SSH fingerprint. Your password is used once to add this phone's key; it is never saved.", 13, MUTED), 16);
+        passwordField = field("Developer Mode password", "", true);
+        add(root, hostField, 24);
+        add(root, userField, 10);
+        add(root, passwordField, 10);
+        add(root, label(ConnectionMessages.SETUP_KEY_NOTE, 13, MUTED), 16);
         add(root, button("Connect", () -> {
             String host = hostField.getText().toString().trim();
             String user = userField.getText().toString().trim();
             String password = passwordField.getText().toString();
             passwordField.setText("");
-            if (host.isEmpty() || user.isEmpty()) { showSetup("Enter the Frame address and user."); return; }
-            showMessage("Connecting to " + host + "…");
-            connect(host, user, password.isEmpty() ? null : password);
+            FrameAddress parsed = FrameAddress.parse(host, user);
+            if (parsed == null) {
+                showSetup("Enter a valid Frame address (for example frame.local, an IP, or a Tailscale name) and user.");
+                return;
+            }
+            showConnecting("Connecting to " + parsed.displayAddress() + "…");
+            connect(parsed.displayAddress(), parsed.user, password.isEmpty() ? null : password, false);
         }), 24);
-        add(root, button("Or add this phone's key yourself", this::showPublicKey), 12);
+        add(root, button("Or add this device's key yourself", SUBTLE_BTN, this::showPublicKey), 12);
         if (getPreferences(MODE_PRIVATE).contains("host")) {
-            add(root, button("Forget this Frame", () -> {
+            add(root, button("Forget this Frame", SUBTLE_BTN, () -> {
                 getPreferences(MODE_PRIVATE).edit().clear().apply();
                 getSharedPreferences("frame-hosts", MODE_PRIVATE).edit().clear().apply();
                 showSetup(null);
             }), 12);
         }
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFillViewport(true);
-        scroll.addView(root);
-        setContentView(scroll);
+        showScrollable(root);
     }
 
     private void showPublicKey() {
@@ -163,42 +292,70 @@ public final class MainActivity extends Activity {
             try {
                 String line = new SecureIdentity(this).publicLine();
                 runOnUiThread(() -> {
-                    TextView instructions = label("Add this exact line to ~/.ssh/authorized_keys on the Frame from a trusted computer. Then leave the Developer password blank and tap Connect.\n\n" + line, 14, TEXT);
+                    TextView instructions = label(
+                            "Add this exact line to ~/.ssh/authorized_keys on the Frame from a trusted computer. "
+                                    + "Then leave the Developer Mode password blank and tap Connect.\n\n" + line,
+                            14, TEXT);
                     instructions.setTextIsSelectable(true);
                     instructions.setPadding(dp(16), dp(12), dp(16), dp(12));
                     ScrollView scroll = new ScrollView(this);
                     scroll.addView(instructions);
-                    new AlertDialog.Builder(this).setTitle("This phone's public SSH key")
+                    new AlertDialog.Builder(this).setTitle("This device's public SSH key")
                             .setView(scroll)
                             .setPositiveButton("Copy key", (dialog, which) -> {
                                 ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                                 clipboard.setPrimaryClip(ClipData.newPlainText("Frame Control public key", line));
+                                showToast("Copied public SSH key");
                             })
                             .setNegativeButton("Done", null).show();
                 });
             } catch (Exception error) {
-                runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Couldn't make this phone's key")
+                runOnUiThread(() -> new AlertDialog.Builder(this).setTitle("Couldn't create this device's key")
                         .setMessage(error.getMessage()).setPositiveButton("OK", null).show());
             }
         });
     }
 
-    private void connect(String host, String user, String password) {
-        int mine = ++generation;
+    private void connect(String rawHost, String rawUser, String password, boolean autoReconnect) {
+        FrameAddress address = FrameAddress.parse(rawHost, rawUser);
+        if (address == null) {
+            showSetup("Enter a valid Frame address and user.");
+            return;
+        }
+        final int mine = ++generation;
         worker.execute(() -> {
-            SshFrame next = new SshFrame(this, host, user, this::approveHostKey);
+            SshFrame next = new SshFrame(this, address, this::approveHostKey);
             try {
-                if (password == null) next.connect(null); else next.pair(password);
+                if (password == null) next.connect(null);
+                else next.pair(password);
                 int port = next.start();
                 runOnUiThread(() -> {
-                    if (mine != generation) { next.close(); return; }
-                    frame = next; localPort = port;
-                    getPreferences(MODE_PRIVATE).edit().putString("host", host).putString("user", user).apply();
-                    showWeb(next.pageUrl());
+                    if (mine != generation) {
+                        next.close();
+                        return;
+                    }
+                    closeFrame();
+                    frame = next;
+                    localPort = port;
+                    originPolicy = new OriginPolicy(port);
+                    saves = new NativeSaves(this);
+                    getPreferences(MODE_PRIVATE).edit()
+                            .putString("host", address.displayAddress())
+                            .putString("user", address.user)
+                            .apply();
+                    showWeb(next.pageUrl(), mine);
                 });
             } catch (Exception error) {
                 next.close();
-                runOnUiThread(() -> { if (mine == generation) showSetup("Couldn't connect: " + error.getMessage()); });
+                ConnectionMessages.FailureInfo info = ConnectionMessages.describeFailure(error, address.displayAddress());
+                runOnUiThread(() -> {
+                    if (mine != generation) return;
+                    if (autoReconnect && !info.needsPairing) {
+                        showReconnect(info.headline, info.detail, address.displayAddress(), address.user);
+                    } else {
+                        showSetup(info.detail);
+                    }
+                });
             }
         });
     }
@@ -212,11 +369,17 @@ public final class MainActivity extends Activity {
                 .setPositiveButton("Trust this key", (dialog, which) -> { accepted.set(true); decision.countDown(); })
                 .setNegativeButton("Cancel", (dialog, which) -> decision.countDown())
                 .setOnCancelListener(dialog -> decision.countDown()).show());
-        try { return decision.await(120, TimeUnit.SECONDS) && accepted.get(); }
-        catch (InterruptedException e) { Thread.currentThread().interrupt(); return false; }
+        try {
+            return decision.await(120, TimeUnit.SECONDS) && accepted.get();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
     }
 
-    private void showWeb(String url) {
+    @SuppressLint("SetJavaScriptEnabled")
+    private void showWeb(String url, int sessionGeneration) {
+        OriginPolicy policy = originPolicy;
         web = new WebView(this);
         web.setBackgroundColor(BACKGROUND);
         web.getSettings().setJavaScriptEnabled(true);
@@ -227,57 +390,245 @@ public final class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if ("http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost())
-                        && uri.getPort() == localPort) return false;
-                try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
-                catch (Exception ignored) { new AlertDialog.Builder(MainActivity.this)
-                        .setMessage("No app can open " + uri).setPositiveButton("OK", null).show(); }
+                OriginPolicy.Decision decision = policy.decideNavigation(uri.toString());
+                if (decision == OriginPolicy.Decision.STAY || decision == OriginPolicy.Decision.LOCAL_BLOB) {
+                    return false;
+                }
+                if (decision == OriginPolicy.Decision.EXTERNAL) {
+                    openBrowserUri(uri);
+                }
                 return true;
+            }
+
+            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                if (request == null || !request.isForMainFrame() || sessionGeneration != generation) return;
+                String host = getPreferences(MODE_PRIVATE).getString("host", "frame.local");
+                String user = getPreferences(MODE_PRIVATE).getString("user", "steamos");
+                showReconnect(ConnectionMessages.WAITING_TITLE, ConnectionMessages.WEB_RECONNECT_ERROR, host, user);
+            }
+
+            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                if (sessionGeneration != generation) return true;
+                String host = getPreferences(MODE_PRIVATE).getString("host", "frame.local");
+                String user = getPreferences(MODE_PRIVATE).getString("user", "steamos");
+                showReconnect("Reload Frame Control", ConnectionMessages.WEB_CRASH_RECOVERY, host, user);
+                return true;
+            }
+        });
+        web.setDownloadListener((downloadUrl, userAgent, contentDisposition, mimeType, contentLength) -> {
+            if (sessionGeneration != generation || originPolicy == null) return;
+            OriginPolicy.Decision decision = originPolicy.decideDownload(downloadUrl);
+            if (decision == OriginPolicy.Decision.LOCAL_BLOB) {
+                String guessed = URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType);
+                String safeMime = mimeType == null ? "" : mimeType;
+                if (web != null) {
+                    web.evaluateJavascript(
+                            "window.__frameDownloadBlob && window.__frameDownloadBlob("
+                                    + JSONObject.quote(downloadUrl) + ","
+                                    + JSONObject.quote(guessed) + ","
+                                    + JSONObject.quote(safeMime) + ").catch(e => {"
+                                    + "if (window.toast) window.toast('Download failed: ' + e.message, true); "
+                                    + "else alert('Download failed: ' + e.message);})",
+                            null);
+                }
+            } else if (decision == OriginPolicy.Decision.STAY) {
+                String dispName = DownloadPolicy.parseContentDispositionFileName(contentDisposition);
+                String suggested = dispName != null ? dispName : URLUtil.guessFileName(downloadUrl, contentDisposition, mimeType);
+                startTunnelDownload(downloadUrl, suggested, mimeType, sessionGeneration, null);
+            } else if (decision == OriginPolicy.Decision.EXTERNAL) {
+                openBrowserUri(Uri.parse(downloadUrl));
+            } else {
+                showToast("Blocked unsafe download origin");
             }
         });
         web.setWebChromeClient(new WebChromeClient() {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
-                if (fileCallback != null) fileCallback.onReceiveValue(null);
+                cancelPendingFileChooser();
                 fileCallback = callback;
-                try { startActivityForResult(params.createIntent(), PICK_FILE); return true; }
-                catch (Exception e) { fileCallback = null; callback.onReceiveValue(null); return false; }
+                filePickerGeneration = sessionGeneration;
+                fileAcceptTokens = FilePickerPolicy.normalizeAcceptTokens(params == null ? null : params.getAcceptTypes());
+                boolean allowMultiple = params != null && params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE;
+                if (allowMultiple) {
+                    showMultiOrFolderChooser(sessionGeneration);
+                } else {
+                    launchDocumentPicker(false);
+                }
+                return true;
             }
+
             @Override public boolean onJsAlert(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this).setMessage(message)
-                        .setPositiveButton("OK", (d, w) -> result.confirm()).show(); return true;
+                        .setPositiveButton("OK", (d, w) -> result.confirm())
+                        .setOnCancelListener(d -> result.confirm()).show();
+                return true;
             }
+
             @Override public boolean onJsConfirm(WebView view, String url, String message, JsResult result) {
                 new AlertDialog.Builder(MainActivity.this).setMessage(message)
                         .setPositiveButton("OK", (d, w) -> result.confirm())
-                        .setNegativeButton("Cancel", (d, w) -> result.cancel()).show(); return true;
+                        .setNegativeButton("Cancel", (d, w) -> result.cancel())
+                        .setOnCancelListener(d -> result.cancel()).show();
+                return true;
             }
         });
-        String allowed = "http://127.0.0.1:" + localPort;
-        WebViewCompat.addWebMessageListener(web, "FrameNative", java.util.Collections.singleton(allowed),
+        String allowed = policy.origin();
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+                || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            showMessage("Frame Control",
+                    "Android System WebView needs an update before Frame Control can open securely.", false);
+            return;
+        }
+        WebViewCompat.addWebMessageListener(web, "FrameNative", Collections.singleton(allowed),
                 (view, message, sourceOrigin, isMainFrame, replyProxy) -> {
-                    if (!isMainFrame || !"http".equals(sourceOrigin.getScheme())
-                            || !"127.0.0.1".equals(sourceOrigin.getHost()) || sourceOrigin.getPort() != localPort)
+                    if (sessionGeneration != generation) return;
+                    if (!policy.isBridgeOriginAllowed(isMainFrame, sourceOrigin.getScheme(),
+                            sourceOrigin.getHost(), sourceOrigin.getPort())) {
                         return;
-                    handleBridge(message);
+                    }
+                    handleBridge(message, sessionGeneration);
                 });
-        WebViewCompat.addDocumentStartJavaScript(web, BRIDGE, java.util.Collections.singleton(allowed));
+        WebViewCompat.addDocumentStartJavaScript(web, loadBridgeScript(), Collections.singleton(allowed));
         setContentView(web);
         web.loadUrl(url);
     }
 
-    private static final String BRIDGE = "(() => { const waiting = new Map(); let seq = 0; "
-            + "window.__frameReply = (id, ok, json) => { const p = waiting.get(id); if (!p) return; waiting.delete(id); "
-            + "if (ok) p.resolve(JSON.parse(json)); else p.reject(new Error(JSON.parse(json))); }; "
-            + "const call = (name,arg) => new Promise((resolve,reject) => { const id=++seq; waiting.set(id,{resolve,reject}); "
-            + "FrameNative.postMessage(JSON.stringify({id,name,arg:arg??null})); }); "
-            + "window.frameApp = { platform:'android', preferences:{read:()=>call('preferencesRead'),"
-            + "write:(key,value)=>call('preferencesWrite',{key,value})}, "
-            + "notify:(message,request)=>call('notify',{message,request}), "
-            + "readClipboard:()=>call('readClipboard'), writeClipboard:(value)=>call('writeClipboard',value), "
-            + "setUpConnection:()=>call('setUpConnection'), open:(what)=>call('open',what), "
-            + "saveImages:(images)=>call('saveImages',images) }; })();";
+    private void showMultiOrFolderChooser(int sessionGeneration) {
+        AtomicBoolean picked = new AtomicBoolean(false);
+        new AlertDialog.Builder(this)
+                .setTitle("Send to your Frame")
+                .setItems(new CharSequence[]{"Choose files", "Choose folder"}, (dialog, which) -> {
+                    picked.set(true);
+                    if (sessionGeneration != generation) {
+                        cancelPendingFileChooser();
+                        return;
+                    }
+                    if (which == 0) {
+                        launchDocumentPicker(true);
+                    } else {
+                        launchFolderPicker();
+                    }
+                })
+                .setNegativeButton("Cancel", (dialog, which) -> cancelPendingFileChooser())
+                .setOnCancelListener(dialog -> {
+                    if (!picked.get()) cancelPendingFileChooser();
+                })
+                .show();
+    }
 
-    private void handleBridge(WebMessageCompat message) {
+    private void launchDocumentPicker(boolean allowMultiple) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        String[] mimes = FilePickerPolicy.resolveSafMimeTypes(fileAcceptTokens);
+        if (mimes.length == 1) {
+            intent.setType(mimes[0]);
+        } else if (mimes.length > 1) {
+            intent.putExtra(Intent.EXTRA_MIME_TYPES, mimes);
+        }
+        if (allowMultiple) {
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        }
+        try {
+            startActivityForResult(intent, PICK_FILE);
+        } catch (Exception e) {
+            cancelPendingFileChooser();
+            showToast("Couldn't open Android file picker");
+        }
+    }
+
+    private void launchFolderPicker() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, PICK_FOLDER);
+        } catch (Exception e) {
+            cancelPendingFileChooser();
+            showToast("Couldn't open Android folder picker");
+        }
+    }
+
+    private void cancelPendingFileChooser() {
+        if (fileCallback != null) {
+            ValueCallback<Uri[]> cb = fileCallback;
+            fileCallback = null;
+            fileAcceptTokens = Collections.emptyList();
+            cb.onReceiveValue(null);
+        }
+    }
+
+    private void startTunnelDownload(
+            String downloadUrl,
+            String suggestedName,
+            String mimeType,
+            int sessionGeneration,
+            Uri safDestinationUri) {
+        SshFrame activeFrame = frame;
+        OriginPolicy policy = originPolicy;
+        NativeSaves activeSaves = saves;
+        if (activeFrame == null || policy == null || activeSaves == null) return;
+        String key = activeFrame.sessionKey();
+        showToast("Downloading " + DownloadPolicy.safeFileName(suggestedName, mimeType) + "…");
+        downloadWorker.execute(() -> {
+            try {
+                TunnelDownloader.Result result = TunnelDownloader.download(
+                        downloadUrl,
+                        suggestedName,
+                        mimeType,
+                        policy,
+                        key,
+                        () -> sessionGeneration == generation,
+                        (safeName, resolvedMime, contentLength) -> {
+                            if (safDestinationUri != null) {
+                                return activeSaves.openDocumentTransfer(safDestinationUri, contentLength);
+                            }
+                            return activeSaves.openDownloadTransfer(safeName, resolvedMime, contentLength);
+                        });
+                runOnUiThread(() -> {
+                    String where = safDestinationUri != null ? "selected folder" : NativeSaves.DOWNLOADS_LOCATION;
+                    showToast("Saved " + result.fileName + " to " + where);
+                });
+            } catch (Exception error) {
+                if (safDestinationUri == null && sessionGeneration == generation
+                        && error.getMessage() != null && error.getMessage().contains("Downloads/Frame Control")) {
+                    // Fall back to SAF ACTION_CREATE_DOCUMENT if MediaStore Downloads was unavailable.
+                    runOnUiThread(() -> launchSafDownloadFallback(downloadUrl, suggestedName, mimeType, sessionGeneration));
+                } else {
+                    runOnUiThread(() -> showToast("Download failed: " + error.getMessage()));
+                }
+            }
+        });
+    }
+
+    private void launchSafDownloadFallback(String url, String suggestedName, String mimeType, int sessionGeneration) {
+        if (sessionGeneration != generation) return;
+        String mime = DownloadPolicy.inferMimeType(suggestedName, mimeType);
+        String safeName = DownloadPolicy.safeFileName(suggestedName, mime);
+        pendingSafDownload = new PendingSafDownload(url, safeName, mime, sessionGeneration);
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType(mime);
+        intent.putExtra(Intent.EXTRA_TITLE, safeName);
+        try {
+            startActivityForResult(intent, CREATE_DOWNLOAD_DOC);
+        } catch (Exception e) {
+            pendingSafDownload = null;
+            showToast("Download failed: couldn't choose save location");
+        }
+    }
+
+    private String loadBridgeScript() {
+        try (InputStream in = getResources().openRawResource(R.raw.android_bridge);
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            return new String(out.toByteArray(), StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new IllegalStateException("Missing Android bridge script", e);
+        }
+    }
+
+    private void handleBridge(WebMessageCompat message, int sessionGeneration) {
         int id = -1;
         try {
             JSONObject request = new JSONObject(message.getData());
@@ -291,7 +642,8 @@ public final class MainActivity extends Activity {
                         String value = getPreferences(MODE_PRIVATE).getString("pref." + key, null);
                         if ("0".equals(value) || "1".equals(value)) values.put(key, value);
                     }
-                    reply(id, true, values); break;
+                    reply(id, sessionGeneration, true, values);
+                    break;
                 }
                 case "preferencesWrite": {
                     JSONObject values = (JSONObject) arg;
@@ -299,89 +651,205 @@ public final class MainActivity extends Activity {
                     if (!("mvSeparate".equals(key) || "padUsed".equals(key)) || !("0".equals(value) || "1".equals(value)))
                         throw new IllegalArgumentException("Invalid preference");
                     getPreferences(MODE_PRIVATE).edit().putString("pref." + key, value).apply();
-                    reply(id, true, true); break;
+                    reply(id, sessionGeneration, true, true);
+                    break;
                 }
                 case "readClipboard": {
                     ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     ClipData clip = clipboard.getPrimaryClip();
-                    reply(id, true, clip == null || clip.getItemCount() == 0 ? "" : String.valueOf(clip.getItemAt(0).coerceToText(this)));
+                    reply(id, sessionGeneration, true,
+                            clip == null || clip.getItemCount() == 0 ? "" : String.valueOf(clip.getItemAt(0).coerceToText(this)));
                     break;
                 }
                 case "writeClipboard": {
                     ClipboardManager clipboard = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                     clipboard.setPrimaryClip(ClipData.newPlainText("Frame Control", String.valueOf(arg)));
-                    reply(id, true, true); break;
+                    reply(id, sessionGeneration, true, true);
+                    break;
                 }
-                case "setUpConnection": { reply(id, true, JSONObject.NULL); showSetup(null); break; }
-                case "open": { reply(id, true, openExternal(String.valueOf(arg))); break; }
-                case "saveImages": { reply(id, true, saveImages((JSONArray) arg)); break; }
-                case "notify": { reply(id, true, notifyLocal((JSONObject) arg)); break; }
-                default: throw new IllegalArgumentException("Unknown phone action");
+                case "setUpConnection": {
+                    reply(id, sessionGeneration, true, JSONObject.NULL);
+                    showSetup(null);
+                    break;
+                }
+                case "open": {
+                    reply(id, sessionGeneration, true, openExternal(String.valueOf(arg)));
+                    break;
+                }
+                case "saveImages": {
+                    final int callId = id;
+                    final JSONArray images = (JSONArray) arg;
+                    final NativeSaves activeSaves = saves;
+                    saveWorker.execute(() -> {
+                        try {
+                            if (activeSaves == null || sessionGeneration != generation) {
+                                throw new IllegalStateException("Session closed");
+                            }
+                            reply(callId, sessionGeneration, true, activeSaves.saveImagesBatch(images));
+                        } catch (Exception err) {
+                            reply(callId, sessionGeneration, false, err.getMessage());
+                        }
+                    });
+                    break;
+                }
+                case "startSave": {
+                    final int callId = id;
+                    final JSONObject params = (JSONObject) arg;
+                    final NativeSaves activeSaves = saves;
+                    saveWorker.execute(() -> {
+                        try {
+                            if (activeSaves == null || sessionGeneration != generation) {
+                                throw new IllegalStateException("Session closed");
+                            }
+                            NativeSaves.StartedSave started = activeSaves.beginBridgeSave(
+                                    params.optString("name", ""),
+                                    params.optString("mime", "application/octet-stream"),
+                                    params.optBoolean("image", false),
+                                    params.optLong("size", -1L),
+                                    params.optString("head", ""));
+                            reply(callId, sessionGeneration, true, new JSONObject()
+                                    .put("token", started.token)
+                                    .put("fileName", started.fileName)
+                                    .put("location", started.location));
+                        } catch (Exception err) {
+                            reply(callId, sessionGeneration, false, err.getMessage());
+                        }
+                    });
+                    break;
+                }
+                case "saveChunk": {
+                    final int callId = id;
+                    final JSONObject params = (JSONObject) arg;
+                    final NativeSaves activeSaves = saves;
+                    saveWorker.execute(() -> {
+                        try {
+                            if (activeSaves == null || sessionGeneration != generation) {
+                                throw new IllegalStateException("Session closed");
+                            }
+                            activeSaves.appendChunk(
+                                    params.getString("token"),
+                                    params.getLong("offset"),
+                                    params.getString("data"));
+                            reply(callId, sessionGeneration, true, true);
+                        } catch (Exception err) {
+                            reply(callId, sessionGeneration, false, err.getMessage());
+                        }
+                    });
+                    break;
+                }
+                case "finishSave": {
+                    final int callId = id;
+                    final JSONObject params = (JSONObject) arg;
+                    final NativeSaves activeSaves = saves;
+                    saveWorker.execute(() -> {
+                        try {
+                            if (activeSaves == null || sessionGeneration != generation) {
+                                throw new IllegalStateException("Session closed");
+                            }
+                            NativeSaves.FinishedSave finished = activeSaves.finishSave(params.getString("token"));
+                            reply(callId, sessionGeneration, true, new JSONObject()
+                                    .put("fileName", finished.fileName)
+                                    .put("location", finished.location));
+                        } catch (Exception err) {
+                            reply(callId, sessionGeneration, false, err.getMessage());
+                        }
+                    });
+                    break;
+                }
+                case "abortSave": {
+                    final int callId = id;
+                    final JSONObject params = (JSONObject) arg;
+                    final NativeSaves activeSaves = saves;
+                    saveWorker.execute(() -> {
+                        if (activeSaves != null) activeSaves.abortSave(params.optString("token", ""));
+                        reply(callId, sessionGeneration, true, true);
+                    });
+                    break;
+                }
+                case "notify": {
+                    reply(id, sessionGeneration, true, notifyLocal((JSONObject) arg));
+                    break;
+                }
+                default:
+                    throw new IllegalArgumentException("Unknown Android bridge action");
             }
-        } catch (Exception error) { if (id > 0) reply(id, false, error.getMessage()); }
+        } catch (Exception error) {
+            if (id > 0) reply(id, sessionGeneration, false, error.getMessage());
+        }
     }
 
-    private void reply(int id, boolean ok, Object value) {
-        if (web == null) return;
+    private void reply(int id, int sessionGeneration, boolean ok, Object value) {
         String json;
         if (value == null || value == JSONObject.NULL) json = "null";
         else if (value instanceof JSONObject || value instanceof JSONArray || value instanceof Number || value instanceof Boolean)
             json = value.toString();
         else json = JSONObject.quote(String.valueOf(value));
-        web.evaluateJavascript("window.__frameReply(" + id + "," + ok + "," + JSONObject.quote(json) + ")", null);
+        String js = "window.__frameReply(" + id + "," + ok + "," + JSONObject.quote(json) + ")";
+        runOnUiThread(() -> {
+            if (sessionGeneration == generation && web != null) {
+                web.evaluateJavascript(js, null);
+            }
+        });
     }
 
     private JSONObject openExternal(String what) throws Exception {
+        String savedHost = getPreferences(MODE_PRIVATE).getString("host", "frame.local");
+        String savedUser = getPreferences(MODE_PRIVATE).getString("user", "steamos");
+        FrameAddress addr = FrameAddress.parse(savedHost, savedUser);
         String target;
         switch (what) {
-            case "steamlink": target = "steamlink://"; break;
-            case "rdp": target = "rdp://"; break;
-            case "terminal": target = "ssh://" + getPreferences(MODE_PRIVATE).getString("user", "steamos") + "@"
-                    + getPreferences(MODE_PRIVATE).getString("host", "frame.local"); break;
-            case "sftp": target = "sftp://" + getPreferences(MODE_PRIVATE).getString("user", "steamos") + "@"
-                    + getPreferences(MODE_PRIVATE).getString("host", "frame.local"); break;
-            default: throw new IllegalArgumentException("This app cannot open " + what);
+            case "steamlink":
+                target = "steamlink://";
+                break;
+            case "rdp":
+                target = "rdp://";
+                break;
+            case "terminal":
+                if (addr == null) throw new IllegalStateException("Not paired with a Frame");
+                target = "ssh://" + addr.uriAuthority();
+                break;
+            case "sftp":
+                if (addr == null) throw new IllegalStateException("Not paired with a Frame");
+                target = "sftp://" + addr.uriAuthority();
+                break;
+            default:
+                throw new IllegalArgumentException("Frame Control cannot open " + what + " on Android");
         }
-        startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(target)));
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(target)));
+        } catch (ActivityNotFoundException e) {
+            throw new IllegalStateException(ConnectionMessages.openExternalMissingHint(what));
+        }
         return new JSONObject().put("message", "Opening " + what);
     }
 
-    private JSONObject saveImages(JSONArray images) throws Exception {
-        if (images.length() == 0 || images.length() > 20) throw new IllegalArgumentException("Choose 1–20 images");
-        for (int index = 0; index < images.length(); index++) {
-            JSONObject image = images.getJSONObject(index);
-            String encoded = image.getString("data");
-            if (encoded.length() > 25_000_000) throw new IllegalArgumentException("Image is too large");
-            byte[] bytes = Base64.decode(encoded, Base64.DEFAULT);
-            boolean png = bytes.length > 8 && bytes[0] == (byte) 0x89 && bytes[1] == 0x50 && bytes[2] == 0x4e;
-            boolean jpeg = bytes.length > 3 && bytes[0] == (byte) 0xff && bytes[1] == (byte) 0xd8;
-            if (!png && !jpeg) throw new IllegalArgumentException("Unsupported image format");
-            ContentValues values = new ContentValues();
-            values.put(MediaStore.Images.Media.DISPLAY_NAME, "Frame Control " + System.currentTimeMillis() + "-" + index + (png ? ".png" : ".jpg"));
-            values.put(MediaStore.Images.Media.MIME_TYPE, png ? "image/png" : "image/jpeg");
-            if (Build.VERSION.SDK_INT >= 29) values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Frame Control");
-            Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
-            if (uri == null) throw new IllegalStateException("Could not save image");
-            try (OutputStream out = getContentResolver().openOutputStream(uri)) {
-                if (out == null) throw new IllegalStateException("Could not open image output");
-                out.write(bytes);
-            }
+    private void openBrowserUri(Uri uri) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, uri));
+        } catch (Exception ignored) {
+            new AlertDialog.Builder(MainActivity.this)
+                    .setMessage("No app on this Android device can open " + uri)
+                    .setPositiveButton("OK", null).show();
         }
-        return new JSONObject().put("message", "Saved " + images.length() + " image(s) to Photos");
     }
 
     private boolean notifyLocal(JSONObject arg) throws Exception {
         String text = arg.getString("message");
         if (text.isEmpty() || text.length() > 500) throw new IllegalArgumentException("Invalid notification");
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            if (arg.optBoolean("request")) requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 72);
-            throw new IllegalStateException("Allow notifications, then tap Enable / test notifications again.");
+            if (arg.optBoolean("request")) {
+                requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 72);
+                throw new IllegalStateException("Allow notifications, then tap Enable / test notifications again.");
+            }
+            throw new IllegalStateException(ConnectionMessages.NOTIFICATION_DENIED);
         }
         NotificationManager manager = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
         manager.createNotificationChannel(new NotificationChannel(NOTIFICATIONS, "Frame Control reminders", NotificationManager.IMPORTANCE_DEFAULT));
         android.app.Notification notification = new android.app.Notification.Builder(this, NOTIFICATIONS)
-                .setSmallIcon(android.R.drawable.ic_dialog_info).setContentTitle("Frame Control")
-                .setContentText(text).setAutoCancel(true).build();
+                .setSmallIcon(android.R.drawable.ic_dialog_info)
+                .setContentTitle("Frame Control")
+                .setContentText(text)
+                .setAutoCancel(true).build();
         manager.notify((int) System.currentTimeMillis(), notification);
         return true;
     }
@@ -389,19 +857,152 @@ public final class MainActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == PICK_FILE && fileCallback != null) {
-            fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+            ValueCallback<Uri[]> callback = fileCallback;
+            int pickerGen = filePickerGeneration;
             fileCallback = null;
+            fileAcceptTokens = Collections.emptyList();
+            if (resultCode != RESULT_OK || data == null || pickerGen != generation) {
+                callback.onReceiveValue(null);
+                return;
+            }
+            List<Uri> picked = new ArrayList<>();
+            ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int i = 0; i < clip.getItemCount(); i++) {
+                    Uri item = clip.getItemAt(i).getUri();
+                    if (item != null) picked.add(item);
+                }
+            }
+            if (data.getData() != null) {
+                picked.add(data.getData());
+            }
+            List<Uri> unique = FilePickerPolicy.deduplicate(picked);
+            callback.onReceiveValue(unique.isEmpty() ? null : unique.toArray(new Uri[0]));
+        } else if (requestCode == PICK_FOLDER && fileCallback != null) {
+            ValueCallback<Uri[]> callback = fileCallback;
+            List<String> accept = fileAcceptTokens;
+            int pickerGen = filePickerGeneration;
+            fileCallback = null;
+            fileAcceptTokens = Collections.emptyList();
+            Uri treeUri = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+            if (treeUri == null || pickerGen != generation) {
+                callback.onReceiveValue(null);
+                return;
+            }
+            worker.execute(() -> {
+                FilePickerPolicy.TreeResult result;
+                try {
+                    String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                    result = FilePickerPolicy.collectTreeEntries(rootDocId, accept, docId -> listTreeChildren(treeUri, docId));
+                } catch (Exception e) {
+                    runOnUiThread(() -> {
+                        callback.onReceiveValue(null);
+                        showToast("Couldn't read the selected folder");
+                    });
+                    return;
+                }
+                List<Uri> uris = new ArrayList<>(result.documentIds.size());
+                for (String docId : result.documentIds) {
+                    uris.add(DocumentsContract.buildDocumentUriUsingTree(treeUri, docId));
+                }
+                runOnUiThread(() -> {
+                    if (pickerGen != generation) {
+                        callback.onReceiveValue(null);
+                        return;
+                    }
+                    if (uris.isEmpty()) {
+                        callback.onReceiveValue(null);
+                        showToast("No matching files found in the selected folder");
+                        return;
+                    }
+                    if (result.truncated) {
+                        showToast("Selected the first " + uris.size() + " files from the folder");
+                    }
+                    callback.onReceiveValue(uris.toArray(new Uri[0]));
+                });
+            });
+        } else if (requestCode == CREATE_DOWNLOAD_DOC) {
+            PendingSafDownload pending = pendingSafDownload;
+            pendingSafDownload = null;
+            Uri dest = (resultCode == RESULT_OK && data != null) ? data.getData() : null;
+            if (pending == null || dest == null || pending.generation != generation) {
+                if (pending != null) showToast("Download cancelled");
+                return;
+            }
+            startTunnelDownload(pending.url, pending.fileName, pending.mimeType, pending.generation, dest);
         }
     }
-    @Override public void onBackPressed() {
-        if (web != null && web.canGoBack()) web.goBack(); else showSetup(null);
+
+    private List<FilePickerPolicy.TreeNode> listTreeChildren(Uri treeUri, String parentDocId) {
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        String[] projection = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE
+        };
+        List<FilePickerPolicy.TreeNode> nodes = new ArrayList<>();
+        try (Cursor cursor = getContentResolver().query(childrenUri, projection, null, null, null)) {
+            if (cursor == null) return nodes;
+            while (cursor.moveToNext()) {
+                String id = cursor.getString(0);
+                String name = cursor.getString(1);
+                String mime = cursor.getString(2);
+                long size = cursor.isNull(3) ? -1L : cursor.getLong(3);
+                boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                nodes.add(new FilePickerPolicy.TreeNode(id, name, mime, isDir, size));
+            }
+        } catch (Exception ignored) {
+            // Skip unreadable subtrees and continue collecting accessible files.
+        }
+        return nodes;
     }
+
+    private void showToast(String message) {
+        Toast.makeText(this, message, Toast.LENGTH_SHORT).show();
+    }
+
+    private void handleBackNavigation() {
+        if (web != null && web.canGoBack()) web.goBack();
+        else if (web != null) showSetup(null);
+        else finish();
+    }
+
+    @SuppressLint("GestureBackNavigation")
+    @Override public void onBackPressed() {
+        handleBackNavigation();
+    }
+
     private void closeFrame() {
-        if (web != null) { web.destroy(); web = null; }
-        if (frame != null) { SshFrame old = frame; frame = null; old.close(); }
+        cancelPendingFileChooser();
+        pendingSafDownload = null;
+        if (saves != null) {
+            saves.close();
+            saves = null;
+        }
+        if (web != null) {
+            web.destroy();
+            web = null;
+        }
+        if (frame != null) {
+            SshFrame old = frame;
+            frame = null;
+            old.close();
+        }
+        originPolicy = null;
         localPort = 0;
     }
+
     @Override protected void onDestroy() {
-        ++generation; closeFrame(); worker.shutdownNow(); super.onDestroy();
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+            backCallback = null;
+        }
+        ++generation;
+        closeFrame();
+        worker.shutdownNow();
+        saveWorker.shutdownNow();
+        downloadWorker.shutdownNow();
+        super.onDestroy();
     }
 }

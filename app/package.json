@@ -1,7 +1,7 @@
 {
   "name": "frame-control",
   "productName": "Frame Control",
-  "version": "0.4.64",
+  "version": "0.4.68",
   "description": "Desktop app for managing a Valve Steam Frame over SSH",
   "private": true,
   "main": "main.js",
@@ -16,7 +16,7 @@
     "dist:mac:x64": "FRAME_MAC_ARCH=x86_64 sh ../mac/frame-mac-view/build.sh && node build/fetch-deps.js mac x64 && electron-builder --mac --x64 --publish never"
   },
   "devDependencies": {
-    "electron": "^44.4.5",
+    "electron": "^44.12.2",
     "electron-builder": "^26.15.3"
   },
   "build": {
@@ -38,10 +38,13 @@
     "files": [
       "main.js",
       "obs-source.js",
+      "clipboard-image.js",
       "preload.js",
       "install-link.js",
       "updater.js",
+      "update-health.js",
       "preferences.js",
+      "shell-path.js",
       "login-item.js",
       "meta-signin.js",
       "package.json",
@@ -70,6 +73,11 @@
         "from": "../ui/vendor/deckyfileserver-1.2.0",
         "to": "ui/vendor/deckyfileserver-1.2.0",
         "filter": ["*.gz", "*.txt", "README.md"]
+      },
+      {
+        "from": "../ui/vendor/transformers-4.3.2",
+        "to": "ui/vendor/transformers-4.3.2",
+        "filter": ["transformers.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm", "*.txt", "README.md"]
       },
       {
         "from": "../ui/vendor/localsend-0.4.5",
@@ -199,7 +207,8 @@
       "extendInfo": {
         "NSAppleEventsUsageDescription": "Frame Control opens Terminal for SSH sessions and for power actions that need the Developer Mode password.",
         "NSLocalNetworkUsageDescription": "Frame Control connects to your Steam Frame over SSH on the local network.",
-        "NSScreenCaptureUsageDescription": "Frame Control shows your Mac's windows and screens inside the Steam Frame when you ask it to."
+        "NSScreenCaptureUsageDescription": "Frame Control shows your Mac's windows and screens inside the Steam Frame when you ask it to.",
+        "NSMicrophoneUsageDescription": "Frame Control listens only while you use voice input to type feedback. Speech is turned into text on this Mac."
       },
       "artifactName": "Frame-Control-mac-${arch}.${ext}"
     },
@@ -275,7 +284,7 @@
       ]
     }
   },
-  "homepage": "https://github.com/saphid/steam-frame",
+  "homepage": "https://github.com/saphid/frame-control",
   "author": {
     "name": "saphid",
     "email": "4596216+saphid@users.noreply.github.com"

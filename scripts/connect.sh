@@ -71,6 +71,10 @@ discover_devkit() {
 }
 
 pick_host() {
+  if [[ -n "$host_arg" && ! "$host_arg" =~ $HOST_RE ]]; then
+    print -u2 "  - $host_arg: isn't a host name or IP address"
+    return 1
+  fi
   local candidates=()
   [[ -n "$host_arg" ]] && candidates+=("$host_arg")
   if [[ -z "$host_arg" ]]; then
@@ -226,13 +230,19 @@ pair_with_devkit() {
 }
 
 print "==> Looking for the Steam Frame"
-if ! HOST=$(pick_host); then
+while ! HOST=$(pick_host); do
   print -u2 "Could not reach the Frame on port 22 or $DEVKIT_PORT."
   print -u2 "SteamOS 0.5.6 stopped publishing .local names; use its IP from Quick Settings."
   print -u2 "Check: Developer Mode on + user password set; same Wi-Fi; no client isolation."
-  print -u2 "Then re-run with the IP from Quick Settings: scripts/connect.sh 192.168.x.y"
-  exit 1
-fi
+  printf "Type the Frame's IP address (Quick Settings shows it), or press Enter to quit: " >&2
+  typed=""
+  if ! IFS= read -r typed; then
+    exit 1
+  fi
+  typed=$(printf '%s' "$typed" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+  [[ -n "$typed" ]] || exit 1
+  host_arg="$typed"
+done
 print "    found: $HOST"
 
 print "==> SSH keys"

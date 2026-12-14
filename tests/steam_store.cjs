@@ -1,19 +1,63 @@
-// Exercise production Steam rendering and requests; only the DOM/transport are stubbed.
+// Exercise production Steam rendering and requests via ui/store-ui.js; only the DOM/transport are stubbed.
 const test = require('node:test'), assert = require('node:assert/strict'), vm = require('node:vm');
-const {workspaceFixture, html} = require('./workspace_fixture.cjs');
+const {workspaceFixture, css, StoreUI} = require('./workspace_fixture.cjs');
 const deferred = () => { let resolve, reject; const promise = new Promise((a,b) => {resolve=a;reject=b;}); return {promise,resolve,reject}; };
 const tick = async () => { for (let i=0;i<16;i++) await Promise.resolve(); };
 function fixture() {
-  const f = workspaceFixture(), gm = f.context.gm;
-  Object.assign(gm,{src:'store',country:'AU',owned:[],store:[],storeQ:null,storeDraft:'',q:'',seq:0,detailSeq:0,
-    filters:{owned:new Set(['0','1','2','3']),store:new Set(['0','1','2','3'])},type:'all',sort:'relevance',vr:'all',price:'any',discount:false,tags:[],hidef2p:false,start:0,total:null,pageSize:50,hasMore:false,results:[]});
-  Object.assign(f.context,{CDN:'https://cdn.example',FLABEL:{0:'Unknown',1:'Unsupported',2:'Playable',3:'Frame Verified'},
-    FCLASS:{0:'f-0',1:'v-no',2:'v-maybe',3:'v-works'},storeText:s=>String(s).replace(/<[^>]*>/g,' '),
-    api:async()=>({results:[]}),loadOwned:async()=>{},clearTimeout(){},setTimeout(){},gb:()=>'',act:async(label,fn)=>fn()});
-  f.el('gmGrid').insertAdjacentHTML=(where,s)=>f.el('gmGrid').innerHTML+=s;
-  const start=html.indexOf('function renderChips()'),end=html.indexOf('\nloadOwned();',start);
-  f.run(html.slice(start,end));
-  return Object.assign(f,{gm});
+  const f = workspaceFixture();
+  Object.assign(f.context,{
+    api:async()=>({results:[]}),
+    loadSteamHls:null,
+    gb:()=>'',
+    act:async(label,fn)=>fn(),
+  });
+  const storeUI = StoreUI.mount({
+    document: f.context.document,
+    window: f.context.window,
+    location: f.context.location,
+    $: f.el,
+    esc: f.context.esc,
+    gb: (...a) => f.context.gb(...a),
+    api: (...a) => f.context.api(...a),
+    act: (...a) => f.context.act(...a),
+    scroller: f.context.scroller,
+    scrollToY: f.context.scrollToY,
+    setTimeout: () => 0,
+    clearTimeout() {},
+    loadSteamHls: (...a) => f.context.loadSteamHls ? f.context.loadSteamHls(...a) : undefined,
+    shared: f.shared,
+    hooks: {
+      getWorkspace: () => f.context.workspace,
+      selectLibrary: (...a) => f.context.selectLibrary(...a),
+      renderHome: () => f.context.renderHome(),
+    },
+  });
+  const gm = storeUI.gm;
+  Object.assign(gm, {
+    src: 'store', country: 'AU', owned: [], store: [], storeQ: null, storeDraft: '', q: '', seq: 0, detailSeq: 0,
+    filters: { owned: new Set(['0', '1', '2', '3']), store: new Set(['0', '1', '2', '3']) },
+    type: 'all', sort: 'relevance', vr: 'all', price: 'any', discount: false, tags: [], hidef2p: false,
+    start: 0, total: null, pageSize: 50, hasMore: false, results: [],
+  });
+  Object.assign(f.context, {
+    gm,
+    storeUI,
+    renderChips: () => storeUI.renderChips(),
+    filterGames: (...a) => storeUI.filterGames(...a),
+    moreGames: (...a) => storeUI.moreGames(...a),
+    searchStore: (...a) => storeUI.searchStore(...a),
+    setGameSource: (...a) => storeUI.setGameSource(...a),
+    loadOwned: () => storeUI.loadOwned(),
+    steamPrice: g => storeUI.steamPrice(g),
+    price: p => storeUI.price(p),
+    steamArt: (g, extra) => storeUI.steamArt(g, extra),
+    gameButtons: (...a) => storeUI.gameButtons(...a),
+    openSteamDetail: id => storeUI.openSteamDetail(id),
+    renderSteamDetail: (...a) => storeUI.renderSteamDetail(...a),
+    selectSteamMedia: (...a) => storeUI.selectSteamMedia(...a),
+    steamMediaViewer: g => storeUI.steamMediaViewer(g),
+  });
+  return Object.assign(f, { gm, storeUI });
 }
 const game=(id,name,type='game',frame=3,price=null)=>({id,name,type,frame,price});
 
@@ -103,9 +147,13 @@ test('store errors offer retry and detail errors retain the current Steam handof
 });
 
 test('a country lookup or detail finishing after a headset switch cannot restore stale data',async()=>{
-  const f=fixture(),country=deferred();f.gm.country=null;f.context.loadOwned=()=>country.promise;
-  let calls=0;f.context.api=async()=>{calls++;return {results:[]};};
-  const search=f.run('searchStore()');f.gm.seq++;country.resolve();await search;assert.equal(calls,0);
+  const f=fixture(),country=deferred();f.gm.country=null;
+  let searchCalls=0;
+  f.context.api=path=>{
+    if (path === '/api/steam/owned') return country.promise;
+    searchCalls++;return Promise.resolve({results:[]});
+  };
+  const search=f.run('searchStore()');f.gm.seq++;country.resolve({games:[],country:'AU',download:null});await search;assert.equal(searchCalls,0);
   f.gm.store=[game(1,'Old headset')];const detail=deferred();f.context.api=()=>detail.promise;
   const pending=f.run('openSteamDetail(1)');f.gm.detailSeq++;f.gm.detail=null;f.el('steamDetail').close();
   detail.resolve({game:{name:'Late details'}});await pending;assert.equal(f.gm.detail,null);assert.equal(f.el('steamDetail').open,false);
@@ -131,8 +179,6 @@ test('later search wins over stale page or sort results',async()=>{
 
 test('an old ownership read cannot restore the previous headset country or library',async()=>{
   const f=fixture(),response=deferred();
-  const start=html.indexOf('async function loadOwned()'),end=html.indexOf('function renderChips()',start);
-  f.run(html.slice(start,end));
   f.context.api=()=>response.promise;
   const pending=f.run('loadOwned()');
   f.context.devGen++;f.gm.owned=null;f.gm.country=null;f.gm.byId=new Map();
@@ -194,6 +240,7 @@ test('HLS trailers use public sources with native controls, selectable screensho
     on(event,fn){this.error=fn;}loadSource(url){this.url=url;}attachMedia(video){this.video=video;}destroy(){this.destroyed=true;}
   }
   f.context.window.Hls=Hls;
+  f.context.loadSteamHls=async()=>Hls;
   await f.run('selectSteamMedia(0)');
   assert.equal(instances[0].url,'https://video.example/master.m3u8');assert.equal(instances[0].video,f.video);
   assert.match(f.el('steamMediaStage').innerHTML,/<video[^>]* controls playsinline preload="none"/);
@@ -283,7 +330,7 @@ test('media thumbnails have accessible names without clipped visible text and tr
   assert.match(thumbnails[0][1],/class="steam-trailer-badge" aria-hidden="true">▶/);
   assert.match(thumbnails[1][0],/aria-label="Show Screenshot 1"/);
   for(const thumb of thumbnails) assert.doesNotMatch(thumb[1],/Actual trailer|Screenshot|Trailer/);
-  assert.match(html,/\.steam-detail-gallery button \{[^}]*overflow:hidden/);
+  assert.match(css,/\.steam-detail-gallery button \{[^}]*overflow:hidden/);
 });
 
 test('native VR-only detail actions suppress the flat-to-VR mod while eligible installed games retain it',()=>{
@@ -296,5 +343,5 @@ test('native VR-only detail actions suppress the flat-to-VR mod while eligible i
   assert.doesNotMatch(f.run("gameButtons(7,'Native',false,true)"),/data-mod/);
   f.gm.store=[game(8,'Unknown Frame','game',0)];f.run('filterGames()');
   assert.match(f.el('gmGrid').innerHTML,/title="Frame compatibility has not been confirmed"/);
-  assert.match(html,/0: "Frame Unknown"/);
+  assert.equal(StoreUI.FLABEL[0], 'Frame Unknown');
 });

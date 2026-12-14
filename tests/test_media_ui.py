@@ -33,3 +33,6 @@ class MediaUI(unittest.TestCase):
 
     def test_old_headset_transport_failure_leaves_current_display(self):
         self.check_order('switched_transport_failure')
+
+    def test_media_upload_refresh_failure_logs_and_toasts(self):
+        self.check_order('upload_refresh_failure')

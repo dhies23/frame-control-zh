@@ -30,7 +30,11 @@ def _stream(command, src=None, dst=None):
     if result.returncode:
         stderr = (result.stderr or b'').decode(errors='replace')
         stdout = '' if dst else (result.stdout or b'').decode(errors='replace')
-        err = android.FrameError(stderr.strip()[-600:] or 'app-data transfer failed')
+        msg = stderr.strip()[-600:] or 'app-data transfer failed'
+        if any(tok in msg.lower() for tok in ('no space left', 'enospc', 'install_failed_insufficient_storage')):
+            msg = ('Not enough free space on the Frame during app-data transfer '
+                   f'({msg}). Free up space on the Frame and try again.')
+        err = android.FrameError(msg)
         if frame_host.ssh_link_failed(result.returncode, stderr, stdout):
             frame_host.link_failure(err)
         raise err
@@ -45,10 +49,10 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def _meta(package):
+def _meta(package, *, private_data=False):
     if not isinstance(package, str) or not android.PKG_RE.fullmatch(package):
         raise android.FrameError('invalid package name')
-    meta = android._meta_or_fail(package)
+    meta = android._meta_or_fail(package, private_data=private_data)
     if meta['package'] != package:
         raise android.FrameError('installed app metadata has a different package')
     return meta
@@ -73,6 +77,8 @@ def install_obb(package, paths):
         running = android.ssh('podman ps --format "{{.Names}}"').splitlines()
         if container not in running:
             raise android.FrameError('start this app instance before installing OBB data')
+        obb_bytes = sum(path.stat().st_size for path in paths)
+        android.check_headset_space(obb_bytes=obb_bytes, label=meta.get('label') or package, target=android.COMPAT)
         dest = '/sdcard/Android/obb/' + package
         results = []
         for path in paths:
@@ -92,13 +98,13 @@ def install_obb(package, paths):
 
 
 def _data_command(action, meta):
-    container = 'lepton-steamlaunch-' + str(int(meta['instance']))
+    container = 'lepton-steamlaunch-' + str(meta['instance'])
     # Fail closed if podman cannot enumerate containers; don't mistake errors for stopped.
     guard = ('running=$(podman ps --format "{{.Names}}") || exit 1; '
              f'if printf "%s\\n" "$running" | grep -Fxq {shlex.quote(container)}; then '
              'echo "stop the app before backup or restore" >&2; exit 1; fi; ')
     return guard + shlex.join(['podman', 'unshare', 'python3', '-c', REMOTE.read_text(encoding='utf-8'),
-                              action, meta['package'], str(int(meta['instance']))])
+                              action, meta['package'], str(meta['instance'])])
 
 
 def _publish_exclusive(temporary, destination):
@@ -129,7 +135,7 @@ def backup_data(package, destination):
     if destination.exists():
         raise android.FrameError('backup destination already exists')
     with android._install_lock:
-        meta = _meta(package)
+        meta = _meta(package, private_data=True)
         destination.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(prefix='.frame-backup-', dir=str(destination.parent))
         try:
@@ -149,14 +155,14 @@ def backup_data(package, destination):
 def _inspect(path, meta):
     import tarfile
     try:
-        return runpy.run_path(str(REMOTE))['inspect_archive'](path, meta['package'], int(meta['instance']))
+        return runpy.run_path(str(REMOTE))['inspect_archive'](path, meta['package'], meta['instance'])
     except (OSError, EOFError, ValueError, tarfile.TarError) as error:
         raise android.FrameError('invalid app-data backup: ' + str(error))
 
 
 def restore_data(package, archive):
     with android._install_lock:
-        meta = _meta(package)
+        meta = _meta(package, private_data=True)
         _inspect(archive, meta)
         try:
             with open(archive, 'rb') as src:

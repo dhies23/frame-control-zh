@@ -250,12 +250,12 @@
       }
       _emit(kind, event) {
         this.dispatchEvent(event);
-        try { this['on' + kind]?.(event); } catch (error) { console.warn('Wine Cellar event handler failed', error); }
+        try { this['on' + kind]?.(event); } catch (error) { console.warn('Wine Cellar 事件处理程序失败', error); }
       }
       _fail(error) {
         if (this.readyState === WineSocket.CLOSED) return;
         this._emit('error', new Event('error'));
-        console.warn('Wine Cellar socket unavailable', error?.message || error);
+        console.warn('Wine Cellar 套接字不可用', error?.message || error);
         this.close();
       }
       async _poll() {
@@ -315,14 +315,14 @@
               if (!eventClosed && eventListeners.get(event.event)?.has(listener))
                 return listener(...event.args);
             }).catch(failure =>
-              console.warn('Decky event listener failed', failure));
+              console.warn('Decky 事件监听器失败', failure));
         }
       }).finally(() => {eventRequest = null;});
     return eventRequest.then(() => subscribedRevision !== eventRevision ? syncEvents() : undefined);
   }
   function refreshEvents() {
     clearTimeout(eventTimer);
-    syncEvents().catch(failure => console.warn('Decky event bridge unavailable', failure.message))
+    syncEvents().catch(failure => console.warn('Decky 事件桥不可用', failure.message))
       .finally(() => {
         clearTimeout(eventTimer);
         if (!eventClosed && eventListeners.size)
@@ -705,7 +705,7 @@
     R.createElement('div', {style:{display:'flex', flexWrap:'wrap',
       justifyContent:alignItems==='right'?'flex-end':alignItems==='center'?'center':'flex-start',
       gap:spacing==='extra'?16:8}}, children);
-  const Spinner = ({children, style}) => R.createElement('p', {role:'status', style}, children || 'Loading…');
+  const Spinner = ({children, style}) => R.createElement('p', {role:'status', style}, children || '正在加载…');
   const Tabs = ({tabs=[], activeTab, onShowTab, autoFocusContents=false}) => {
     const [selected, setSelected] = R.useState(tabs[0]?.id);
     const current = tabs.find(tab=>tab.id === (activeTab ?? selected)) || tabs[0];
@@ -1696,7 +1696,7 @@
     for (const event of data.events) if (event.sequence > previous)
       for (const listener of runningListeners)
         Promise.resolve().then(()=>runningListeners.has(listener) && listener({unAppID:event.unAppID,bRunning:event.bRunning}))
-          .catch(failure=>console.warn('Steam lifetime listener failed',failure.message));
+          .catch(failure=>console.warn('Steam 生命周期监听器失败',failure.message));
   }
   function refreshRunning() {
     if (runningClosed) return Promise.resolve();
@@ -1706,7 +1706,7 @@
       .catch(failure=>{
         runningAvailable = false;
         runningApps = Object.freeze([]); mainRunningApp = undefined; runningArtwork = new Map();
-        console.warn('Framey Steam running context unavailable',failure.message);
+        console.warn('Framey Steam 运行上下文不可用',failure.message);
       }).finally(()=>{
         runningRequest = null;
         if (!runningClosed) runningTimer = setTimeout(refreshRunning,2000);
@@ -1717,17 +1717,23 @@
     runningClosed = true; clearTimeout(runningTimer); runningListeners.clear();
     parent.postMessage({type:'framey:running:close',session:cacheSession},'*');
   });
+  function decodeBase64Bytes(encoded) {
+    const binary = atob(encoded);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
   async function start() {
     try {
       await waitForSeed();
       const bundleNode = document.getElementById('framey-bundle');
-      const bytes = Uint8Array.from(atob(bundleNode.textContent), c=>c.charCodeAt(0));
+      const bytes = decodeBase64Bytes(bundleNode.textContent);
       const bundleText = new TextDecoder().decode(bytes);
       // Only panels referencing library globals need the extra read. A failed
       // read leaves them unavailable rather than fabricating an empty library.
       if (/\b(?:appStore|collectionStore|m_CurrentUser)\b/.test(bundleText)) {
         try {setLibrarySnapshot(await request('GetLibrarySnapshot',[],false,'framey:steam'));}
-        catch (failure) {console.warn('Framey Steam library unavailable', failure.message);}
+        catch (failure) {console.warn('Framey Steam 库不可用', failure.message);}
       }
       if (/\b(?:RunningApps|MainRunningApp|RegisterForAppLifetimeNotifications)\b/.test(bundleText))
         await refreshRunning();

@@ -1,0 +1,239 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>WebXR in Chromium on the Steam Frame · Frame Control</title>
+<meta name="description" content="Why Flathub Chromium cannot run WebXR on Valve Steam Frame yet, how to build and install Chromium XR with Linux OpenXR support, sandbox caveats, and verified 72 fps test results.">
+<meta name="theme-color" content="#0e141b">
+<link rel="icon" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="WebXR in Chromium on the Steam Frame">
+<meta property="og:description" content="Why Flathub Chromium cannot run immersive WebXR on Steam Frame, how to build Chromium XR with OpenXR, sandbox caveats, and verified results.">
+<meta property="og:image" content="https://framecontrol.fun/img/og.jpg">
+<link rel="canonical" href="https://framecontrol.fun/guides/webxr-chromium/">
+<meta property="og:url" content="https://framecontrol.fun/guides/webxr-chromium/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/css/site.css?v=20261209-discord1">
+<script src="/js/site.js?v=20261207-guides1" defer></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <nav aria-label="Sections">
+      <a href="/#features">Features</a>
+      <a href="/#setup">Setup</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a href="/guides/" aria-current="true">Guides</a>
+      <a href="/feedback/">Feedback</a>
+    </nav>
+    <div class="end">
+      <a class="btn small ghost" href="https://github.com/saphid/frame-control">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+      <a class="btn small ghost discord" href="https://discord.gg/eq8VMhqGYw">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>
+        Discord
+      </a>
+      <a class="btn small coffee" data-kofi hidden href="#" target="_blank" rel="noopener">Support</a>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <div class="wrap">
+    <nav class="crumb" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/guides/">Guides</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">WebXR in Chromium</span>
+    </nav>
+
+    <div class="guide-head">
+      <span class="kicker">Browser &amp; WebXR</span>
+      <h1>WebXR in Chromium on the Steam Frame</h1>
+      <p class="guide-lede">Goal: open a web VR180 or 360 player (DeoVR and DL8 embeds, WebXR samples), press its VR button, and watch in 3D in the headset.</p>
+      <div class="guide-meta">
+        <span>Checked 2026-09-25 to 2026-09-27 · Frame BUILD_ID 20260922.6101926 · SteamVR 2.17.10</span>
+        <a href="https://github.com/saphid/frame-control/blob/main/docs/webxr-chromium.md">Source doc on GitHub</a>
+      </div>
+    </div>
+
+    <div class="guide-layout">
+      <article class="prose">
+        <section id="overview">
+          <p>The build and installer live in their own public repository, <a href="https://github.com/saphid/chromium-webxr-steam-frame">saphid/chromium-webxr-steam-frame</a>: a build script for an x86-64 Linux host, the <code>SO_PEERCRED</code> patch, and a Frame-side installer that adds <strong>Chromium XR</strong> to the Steam library. This guide keeps the findings and what was verified on the Frame.</p>
+        </section>
+
+        <section id="why-flathub-chromium-cant">
+          <h2>Why Flathub Chromium can’t run WebXR</h2>
+          <p><strong>Verified 2026-09-25</strong> (Frame <code>BUILD_ID 20260922.6101926</code>, Flathub <code>org.chromium.Chromium</code> <code>154.0.8037.57</code> aarch64):</p>
+          <ul>
+            <li><code>navigator.xr</code> exists, but <code>isSessionSupported("immersive-vr")</code> returns <code>false</code>. Chrome flags do not change that, and neither does <code>--force-webxr-runtime=openxr</code> with SteamVR exposed to the Flatpak.</li>
+            <li>The binary has no OpenXR loader: no <code>XR_RUNTIME_JSON</code>, <code>xrGetInstanceProcAddr</code> or <code>XR_LOADER_DEBUG</code> strings. The only OpenXR strings are the <code>chrome://flags</code> entries.</li>
+          </ul>
+
+          <h3>Cause in Chromium source</h3>
+          <p>Verified against Chromium source on the same date. M154 is the first release that compiles OpenXR on Linux:</p>
+          <ul>
+            <li><code>device/vr/buildflags/buildflags.gni</code> adds <code>is_linux</code> to <code>enable_openxr</code>.</li>
+            <li>Flathub’s tarball sets <code>checkout_openxr = true</code>, and Flathub’s GN args do not turn it off.</li>
+          </ul>
+          <p>However, <code>content/services/isolated_xr_device/xr_runtime_provider.cc</code> only creates the OpenXR device under <code>ENABLE_OPENXR &amp;&amp; IS_WIN</code>. That was true on 154, 155 and <code>main</code>. Nothing on Linux calls the OpenXR code, so the linker drops it. The rest of the Linux port is in two unmerged CLs (Chromium bug <code>506004811</code>):</p>
+          <ul>
+            <li><a href="https://chromium-review.googlesource.com/c/chromium/src/+/8441736">CL 8441736</a> runs the XR device service in a Linux sandbox that allows SteamVR’s sockets, <code>/dev/shm</code> and <code>flock</code>.</li>
+            <li><a href="https://chromium-review.googlesource.com/c/chromium/src/+/8132979">CL 8132979</a> wires the provider to <code>OpenXrPlatformHelperLinux</code>. <code>kOpenXR</code> stays off by default, so it needs <code>--enable-features=OpenXR</code>.</li>
+          </ul>
+          <p>CL 8132979 sits on top of CL 8441736, so fetching <code>refs/changes/79/8132979/&lt;ps&gt;</code> gets both.</p>
+          <p><strong>The Frame side is ready.</strong> <code>~/.config/openxr/1/active_runtime.json</code> names SteamVR (<code>bin/linuxarm64/vrclient.so</code>, <code>VALVE_runtime_is_steamvr</code>). The Linux backend uses Vulkan (<code>XR_USE_GRAPHICS_API_VULKAN</code>).</p>
+        </section>
+
+        <section id="building-and-installing">
+          <h2>Building and installing Chromium XR</h2>
+          <p>Follow the <a href="https://github.com/saphid/chromium-webxr-steam-frame#build">public repository’s README</a>. In short:</p>
+          <ul>
+            <li><code>build/build.sh</code> on an x64 Linux host (no sudo, about 90 GB of disk) produces <code>chromium-xr-arm64.tar.xz</code> (about 145 MB).</li>
+            <li><code>frame/install.sh</code> on the Frame unpacks it to <code>~/chromium-xr</code>, installs the <code>chromium-xr</code> launcher in <code>~/.local/bin</code>, and adds the Steam library shortcut through the Steam client’s DevTools port, the same way described in <a href="https://github.com/saphid/frame-control/blob/main/docs/apks.md">apks.md</a>.</li>
+            <li>Launching the shortcut gives Chromium its own panel, <code>valve.steam.desktopgame.&lt;appid&gt;</code>, like any other app.</li>
+          </ul>
+          <p><strong>Build time:</strong> First build (2026-09-25) on a 12-thread, 31 GB x64 Linux box took 9 h 33 min for 94,835 steps, giving Chromium <code>156.0.8071.0</code>. A rebuild after a one-file change takes under a minute, plus about 4 minutes to repack.</p>
+
+          <h3>Remote debugging from a Mac</h3>
+          <p>Verified 2026-09-27: launch Chromium XR as a panel with DevTools on the Frame (see <a href="https://github.com/saphid/frame-control/blob/main/docs/panels.md">panels.md</a>):</p>
+          <pre><code>scripts/panel-on-frame.sh -- '~/.local/bin/chromium-xr' --remote-debugging-port=9223 URL</code></pre>
+          <div class="callout warn">
+            <span class="callout-title">DevTools security note</span>
+            <p>DevTools has no authentication. It listens on loopback, but with the userspace Tailscale setup from the <a href="/guides/tailscale/">Tailscale guide</a> running, loopback ports are reachable from your tailnet. Close the browser when you’re done. Chromium runs one browser per profile, so close the Steam-launched one first or the flag is ignored.</p>
+          </div>
+        </section>
+
+        <section id="sandbox-caveats">
+          <h2>Sandbox caveats and upstream status</h2>
+          <p><strong>The <code>SO_PEERCRED</code> fix.</strong> The XR seccomp policy refuses <code>getsockopt</code>. SteamVR’s client calls <code>getsockopt(SOL_SOCKET, SO_PEERCRED)</code> inside <code>xrCreateInstance</code>, so the XR process died with a seccomp crash (arm64 syscall 209). The patch allows that one option. It is needed but not enough: the launcher still turns seccomp off (below), so the patch only matters once that is fixed too.</p>
+
+          <div class="callout caution">
+            <span class="callout-title">Seccomp is disabled in this launcher — use for VR sites only</span>
+            <p>The launcher passes <code>--disable-seccomp-filter-sandbox</code>. With the XR seccomp policy on, SteamVR’s client reads <code>/proc/self/status</code> through Chrome’s file broker and gets the broker’s PID. SteamVR then binds the app to the wrong process (<code>Unable to init path manager: VRInitError_Init_Internal</code>) and <code>xrCreateInstance</code> fails. The broker cannot answer <code>/proc/self</code> for another process, so fixing this needs a change in Chromium’s broker client or in the CL. The namespace sandbox stays on, but seccomp is off for every process, so use this profile for VR sites rather than everyday browsing.</p>
+          </div>
+
+          <p><strong>Upstream (2026-09-27).</strong> CL 8441736 (the XR sandbox) merged into Chromium, still refusing <code>getsockopt</code>; CL 8132979 was still in review. Valve and the CLs’ author are working on Steam Frame support (<a href="https://github.com/utzcoz/chromium-webxr-linux/issues/5">utzcoz/chromium-webxr-linux#5</a>). Both sandbox problems above, with the patch, are reported in <a href="https://github.com/utzcoz/chromium-webxr-linux/issues/7">utzcoz/chromium-webxr-linux#7</a>.</p>
+        </section>
+
+        <section id="verified-results">
+          <h2>Verified results and remaining gaps</h2>
+          <div class="callout ok">
+            <span class="callout-title">Verified on the Frame (2026-09-26 &amp; 2026-09-27)</span>
+            <ul>
+              <li><strong>Session &amp; framebuffer (2026-09-26, BUILD_ID 20260922.6101926, SteamVR 2.17.10):</strong> <code>isSessionSupported('immersive-vr')</code> is <code>true</code>. The WebXR samples page shows “VR support detected”. <code>requestSession('immersive-vr')</code> succeeds after the prompt; with a WebGL layer, the first XR frame has a viewer pose with 2 views and a 2880 × 1440 framebuffer (1440 × 1440 per eye).</li>
+              <li><strong>SteamVR compositor:</strong> SteamVR moves the app from <code>VRApplication_OpenXRInstance</code> to <code>VRApplication_OpenXRScene</code> and gives it scene focus. <code>xrEndFrame</code> submits both projection views and the compositor receives the 2880 × 1440 scene.</li>
+              <li><strong>Graphics &amp; namespace sandbox:</strong> OpenXR uses Vulkan (<code>XR_KHR_vulkan_enable2</code>). Chromium’s GPU process uses ANGLE on GL running on zink over Turnip Vulkan (Adreno 750), which does not stop the session. Unprivileged user namespaces work (<code>unshare -Ur true</code>), so the namespace sandbox runs without setuid <code>chrome_sandbox</code>.</li>
+              <li><strong>With the headset on (2026-09-26, seccomp off):</strong> The WebXR samples’ Immersive VR Session showed its scene in the headset, and SteamVR loaded the Frame controller bindings. The three.js <a href="https://threejs.org/examples/webxr_vr_video.html"><code>webxr_vr_video</code></a> demo (stereo 360 video) played in 3D after pressing Enter VR.</li>
+              <li><strong>Launched from Steam library (verified remotely 2026-09-27, standby workaround in <a href="https://github.com/saphid/frame-control/blob/main/docs/how-the-frame-works.md">how-the-frame-works.md</a>):</strong> SteamVR takes the shortcut as scene app <code>steam.app.&lt;shortcut id&gt;</code>. A minimal red-clear WebXR session ran at about 75 fps, and the stereo capture showed both eyes solid red. Steam’s preloaded <code>gameoverlayrenderer.so</code> crashed Chromium’s zygote about 30 s after launch; the public repo’s launcher removes it from <code>LD_PRELOAD</code>. Outside the playspace, SteamVR shows passthrough wherever the page leaves transparent pixels.</li>
+              <li><strong>Frame rate &amp; input (2026-09-27, standby workaround):</strong> 72 fps with every frame at 13.9–14 ms over 16 s; SteamVR dropped frames only at startup. The right controller appeared as an <code>oculus-touch</code> <code>tracked-pointer</code> with an <code>xr-standard</code> gamepad and a 25-joint hand with poses on every frame. A real squeeze reached the page as <code>squeezestart</code>/<code>squeeze</code>. Haptics are not exposed (no actuators).</li>
+            </ul>
+          </div>
+
+          <div class="callout warn">
+            <span class="callout-title">Not verified yet</span>
+            <p>Trigger, thumbstick and face buttons, the left controller, bare-hand tracking, and third-party VR180 players (DeoVR and DL8 web embeds).</p>
+          </div>
+        </section>
+
+        <aside class="dl-cta wide" aria-label="Download Frame Control">
+          <div class="dl-cta-top">
+            <h2>Manage your Steam Frame from your desk</h2>
+            <span class="os-badge" data-os-badge hidden></span>
+          </div>
+          <p>Frame Control gives you one-click SSH, live headset view, screenshot capture and file transfer while installing or testing Chromium XR.</p>
+          <div class="dl-cta-actions">
+            <a class="btn primary" data-download-cta href="/#download">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+              <span data-label>Choose your computer’s download</span>
+            </a>
+            <div class="dl-platforms" aria-label="Downloads by platform">
+              <a href="/#download-mac" data-os-link="mac">macOS</a>
+              <a href="/#download-windows" data-os-link="windows">Windows</a>
+              <a href="/#download-linux" data-os-link="linux">Linux</a>
+              <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+            </div>
+          </div>
+          <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>Free, open-source · MIT licence</p>
+        </aside>
+
+        <section class="related-guides" aria-label="More Steam Frame guides">
+          <h2>More Steam Frame guides</h2>
+          <div class="related-list">
+            <a href="/guides/vr-apks/">
+              <strong>VR APKs in Lepton</strong>
+              <span>Run OpenXR Android and Quest APKs with automatic patching</span>
+            </a>
+            <a href="/guides/obs-headset-source/">
+              <strong>Headset view in OBS</strong>
+              <span>Stream SteamVR mirror and audio to OBS on Linux or macOS</span>
+            </a>
+            <a href="/guides/tailscale/">
+              <strong>Tailscale on the Frame</strong>
+              <span>Userspace remote SSH and tailnet port exposure notes</span>
+            </a>
+          </div>
+        </section>
+      </article>
+
+      <aside class="guide-side">
+        <nav class="toc" aria-label="On this page">
+          <h2>On this page</h2>
+          <ul>
+            <li><a href="#why-flathub-chromium-cant">Why Flathub Chromium can’t</a></li>
+            <li><a href="#building-and-installing">Building and installing</a></li>
+            <li><a href="#sandbox-caveats">Sandbox caveats &amp; upstream</a></li>
+            <li><a href="#verified-results">Verified results &amp; gaps</a></li>
+          </ul>
+        </nav>
+
+        <div class="dl-cta">
+          <div class="dl-cta-top">
+            <h2>Download Frame Control</h2>
+            <span class="os-badge" data-os-badge hidden></span>
+          </div>
+          <p>One-click SSH, live headset mirror, files and app installs for your Steam Frame.</p>
+          <a class="btn primary" data-download-cta href="/#download">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+            <span data-label>Choose your computer’s download</span>
+          </a>
+          <div class="dl-platforms" aria-label="Downloads by platform">
+            <a href="/#download-mac" data-os-link="mac">macOS</a>
+            <a href="/#download-windows" data-os-link="windows">Windows</a>
+            <a href="/#download-linux" data-os-link="linux">Linux</a>
+            <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+          </div>
+          <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>MIT licence</p>
+        </div>
+      </aside>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <div class="cols">
+      <a href="/guides/">Guides</a>
+      <a href="https://github.com/saphid/frame-control">GitHub</a>
+      <a href="https://discord.gg/eq8VMhqGYw">Discord</a>
+      <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/docs/frame-control.md">Docs</a>
+      <a href="/feedback/">Feedback</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="/privacy/">Privacy</a>
+    </div>
+    <p class="legal">© <span data-year>2026</span> saphid · MIT licence. Unofficial and not affiliated with or endorsed by Valve. Steam, Steam Frame and SteamVR are trademarks of Valve Corporation.</p>
+  </div>
+</footer>
+</body>
+</html>

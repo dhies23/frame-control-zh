@@ -62,6 +62,12 @@ jobs:
           PYTHONIOENCODING: utf-8
         run: python tools/zh-hans/check_code_positions.py ui/*.html ui/*.js app/*.js
 
+      # 语音输入用的 transformers.js 不进仓库（GitHub push protection 对压缩 bundle
+      # 有密钥误报），构建时按 tests/test_voice.py 里钉的 SHA-256 拉回来。
+      - name: 取 transformers.js（语音输入）
+        shell: bash
+        run: sh scripts/fetch-transformers-js.sh
+
       # 自带 Python（python-build-standalone）、adb（platform-tools）、CA 证书包，
       # 以及给 Frame 用的 KDE Connect arm64 包。全部按版本 + SHA-256 固定。
       - name: 下载随包运行时

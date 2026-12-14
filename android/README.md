@@ -25,30 +25,35 @@ android/gradlew -p android assembleDebug testDebugUnitTest
 The build downloads the pinned KDE Connect payloads if they are not cached,
 then packs the same Frame bundle as iOS. The debug APK is at
 `android/app/build/outputs/apk/debug/app-debug.apk`. The
-`android-checks.yml` workflow builds it and retains the APK as an artifact.
+`android-checks.yml` workflow builds it, runs `testDebugUnitTest`, and retains
+the debug and instrumented test APKs as artifacts.
 
-On first use, enter the Frame's address, `steamos` user, and Developer Mode
-password. Confirm its SSH host-key SHA-256 fingerprint against a trusted view
-of the Frame. The password is used once to add the phone's public key to
+On first use, enter the Frame's address (`frame.local`, IP address, or Tailscale
+name, with optional `:port`), `steamos` user, and Developer Mode password.
+Confirm its SSH host-key SHA-256 fingerprint against a trusted view of the
+Frame. The password is used once to add this Android device's public key to
 `~/.ssh/authorized_keys` and is not saved. Future sessions use a per-install
 RSA 3072 key; its private bytes are encrypted with Android Keystore AES-GCM.
 If a trusted computer already reaches the Frame over SSH, tap **Or add this
-phone's key yourself**, copy the displayed public key into that same file,
+device's key yourself**, copy the displayed public key into that same file,
 then leave the password blank and tap **Connect**. The private key never leaves
-this phone.
+this device.
 The app refuses a changed host key until the pairing is explicitly forgotten.
 Android backup is disabled for this app. The WebView bridge accepts only
 main-frame messages from the current loopback tunnel origin. Cleartext HTTP
 is permitted only for 127.0.0.1; SSH protects traffic to the Frame.
 
-The app supports the shared page, file picking, clipboard, image saving,
-local notifications, and opening companion apps. It requires Android 10 or
-later and a System WebView with document-start scripts and origin-scoped
-message listeners. The first beta still needs a physical Android phone and
-Frame test of pairing, file transfer, trailers, network changes, and process
-cleanup. Android does not yet discover the Frame over Bonjour; enter its
-address. Install links and some native desktop-only integrations are not
-exposed by the phone bridge.
+The app supports the shared page, single-file, multi-file, and folder uploads
+via Android Storage Access Framework (`ACTION_OPEN_DOCUMENT` and
+`ACTION_OPEN_DOCUMENT_TREE`), clipboard, image saving to
+`Pictures/Frame Control`, non-image downloads (reports, logs, clips, APKs,
+backups, and archives) to `Downloads/Frame Control` (with SAF fallback),
+Android-specific reconnect and setup guidance, local notifications, and opening
+companion apps. It requires Android 10 or later and a System WebView with
+document-start scripts and origin-scoped message listeners. Android does not
+yet discover the Frame over mDNS/NSD; enter its IP address, `frame.local`, or
+Tailscale name. Install links and desktop-only integrations are not exposed by
+the Android bridge.
 
 ## Google Play internal beta
 

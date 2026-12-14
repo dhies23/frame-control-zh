@@ -24,7 +24,7 @@ Desktop Duplication and encoded it with Media Foundation and JPEG. Physical PCs,
 hardware encoding and physical laser input remain unverified. See
 [the dated evidence](evidence/windows-vm-2026-10-24.md) for results and limits.
 Reports are welcome through the
-[feedback form](https://frame-control.pages.dev/feedback/).
+[feedback form](https://framecontrol.fun/feedback/).
 
 ## Turning it on
 

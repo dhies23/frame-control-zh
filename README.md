@@ -9,15 +9,16 @@
 **在电脑上管理你的 Valve Steam Frame。**<br>
 看头显镜头里看到的画面，安装游戏和 Android 应用，在两边互传文件和文字，查看电池与状态——全程走 SSH。
 
-**这是 [saphid/frame-control](https://github.com/saphid/frame-control) 的简体中文分支，界面文案已全部汉化。**<br>
+**这是 [saphid/frame-control](https://github.com/saphid/frame-control) 的简体中文分支，界面文案已全部汉化（当前同步上游 0.4.68）。**<br>
 [English README](README.en.md) · [汉化说明：汉化了什么、没汉化什么、怎么跟进上游](LOCALIZATION.md) · [上游仓库](https://github.com/saphid/frame-control)
 
 [![Latest release](https://img.shields.io/github/v/release/saphid/frame-control?label=release&color=1a9fff)](https://github.com/saphid/frame-control/releases/latest)
 [![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-2a475e?label=runs%20on)](#install)
 [![Checks](https://img.shields.io/github/actions/workflow/status/saphid/frame-control/checks.yml?branch=main&label=checks)](https://github.com/saphid/frame-control/actions/workflows/checks.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-66c0f4)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-join%20the%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/eq8VMhqGYw)
 
-[**官网**](https://framecontrol.fun) · [**下载**](#install) · [预告片](#trailer) · [功能](#features) · [设置头显](#set-up-the-headset) · [反馈](#feedback) · [文档](#going-further)
+[**官网**](https://framecontrol.fun) · [**下载**](#install) · [预告片](#trailer) · [功能](#features) · [设置头显](#set-up-the-headset) · [反馈](#feedback) · [Discord](https://discord.gg/eq8VMhqGYw) · [文档](#going-further)
 
 <br>
 
@@ -113,7 +114,7 @@ SSH、SFTP、Steam Link、远程桌面、音量、睡眠、重启和关机。
 <td colspan="2" valign="top">
 
 **💾 备份与恢复**<br>
-把游戏存档、设置和 Android 应用数据拷到电脑，恢复出厂设置之后再还原回来。登录文件和密钥一律不拷。头显卡在桌面模式时，“返回游戏模式”按钮能救急。尚未在头显上测试。[工作原理](docs/backup-and-recovery.md)。
+把支持的存档和设置拷到电脑，Android 应用的私有数据可选。备份**不加密**，可能包含登录信息；恢复出厂前请先看回执并核对自己的文件。头显卡在桌面模式时，**返回游戏模式**能救急。[工作原理](docs/backup-and-recovery.md)。
 
 </td>
 </tr>
@@ -242,6 +243,10 @@ chmod +x Frame-Control-linux-*.AppImage && ./Frame-Control-linux-*.AppImage
 如果它抱怨 FUSE，就装上 `libfuse2`（Ubuntu 24.04+ 用 `libfuse2t64`），或者用 `--appimage-extract-and-run` 运行。
 </details>
 
+### 更新装坏了怎么办
+
+回到更新前那一版：**设置 → 隐私与更新 → 回滚**。应用会把旧安装包当成一次更新来校验，并且不再提示那个坏掉的版本。要手动处理，就到[发布页](https://github.com/saphid/frame-control/releases)下载更早的版本。详见[回滚说明](docs/rollback.md)。
+
 <a id="open-the-app"></a>
 
 ## 打开应用
@@ -279,7 +284,9 @@ chmod +x Frame-Control-linux-*.AppImage && ./Frame-Control-linux-*.AppImage
 - 你电脑的操作系统和 SteamOS 版本（Steam 设置 → 系统）
 - 服务端日志：应用里的 **Frame → 显示服务端日志**
 
-新贡献者直接在 GitHub 上开的 issue 和 PR 会被自动关闭，等维护者批准后才继续；见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+有问题想问、想和其他 Frame 用户聊，可以加入 [Frame Control Discord](https://discord.gg/eq8VMhqGYw)。但 bug 还是请走问题报告或 [GitHub issue](https://github.com/saphid/frame-control/issues)，这样能被跟踪，不会淹没在聊天里。
+
+新贡献者开的 issue 和 PR 不会再被自动关闭，而是打上 `untriaged` 标签，等维护者看过再处理；见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 <a id="going-further"></a>
 

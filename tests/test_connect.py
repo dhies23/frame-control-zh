@@ -211,6 +211,41 @@ class ConfigBlock(unittest.TestCase):
             finally:
                 fc.SSH_DIR, fc.CONFIG = saved
 
+    def test_a_guessed_name_must_be_a_steamos_devkit_not_any_ssh_server(self):
+        # #922: on a domain network whose DNS answers every name, "frame" reached a reverse-proxy
+        # VM with SSH open, and the setup paired with it as if it were the headset.
+        import io
+        from unittest import mock
+
+        def answers(body):
+            def opener(url, timeout=None):
+                if body is None:
+                    raise ConnectionRefusedError(111, "refused")
+                return io.BytesIO(body)
+            return mock.patch.object(fc._opener, "open", side_effect=opener)
+
+        said = []
+        with mock.patch.object(fc, "configured_host", return_value=None), \
+                mock.patch.object(fc, "reachable", return_value=True), \
+                mock.patch.object(fc, "discover_devkit", return_value=[]), \
+                mock.patch.object(fc, "say", side_effect=said.append):
+            # Nothing on the devkit port, some other JSON service there, or a reply too deeply
+            # nested to read: none of them is a Frame, and setup carries on to mDNS.
+            for body in (None, b"{}", b'{"error": "not found"}', b"[]", b"[" * 30000 + b"]" * 30000):
+                with self.subTest(body=body[:20] if body else body), answers(body):
+                    said.clear()
+                    self.assertIsNone(fc.pick_host(None))
+                    self.assertTrue(any("no SteamOS devkit service there" in line for line in said), said)
+                    self.assertTrue(any("asking mDNS" in line for line in said), said)
+            with answers(None):
+                # What was typed, or set up before, is still taken on SSH alone.
+                self.assertEqual(fc.pick_host("192.168.1.169"), ("192.168.1.169", 22))
+                with mock.patch.object(fc, "configured_host", return_value="10.0.0.5"):
+                    self.assertEqual(fc.pick_host(None), ("10.0.0.5", 22))
+            for login in (b'{"login": "steamos"}', b'{"login": "root"}'):  # root: several users, still a devkit
+                with self.subTest(login=login), answers(login):
+                    self.assertEqual(fc.pick_host(None), (fc.FRAME_ALIAS + ".local", 22))
+
     def test_pick_host_rejects_out_of_range_ports_without_crashing(self):
         from unittest import mock
         said = []
@@ -313,6 +348,107 @@ class Hardening(unittest.TestCase):
             self.assertFalse(fc.key_login_works())
         with mock.patch.object(fc.frame_host, "run_ssh", side_effect=FileNotFoundError("ssh")):
             self.assertFalse(fc.key_login_works())
+
+
+class MacOSParityAndRecovery(unittest.TestCase):
+    def test_discover_devkit_uses_macos_dns_sd_fallback_when_path_is_minimal(self):
+        from unittest import mock
+        browse = ("19:34:35.419  Add        3  15 local.               _steamos-devkit._tcp. frame\n")
+        resolve = ("19:34:44.601  frame._steamos-devkit._tcp.local. can be reached at frame.local.:32000 (interface 15)\n")
+        seen = []
+
+        def fake_run_for(args, secs):
+            seen.append(args)
+            return browse if "-B" in args else resolve
+
+        with mock.patch.object(fc.shutil, "which", return_value=None), \
+             mock.patch.object(fc.frame_host, "MAC", True), \
+             mock.patch.object(fc.os, "access", return_value=True), \
+             mock.patch.object(fc, "run_for", side_effect=fake_run_for):
+            self.assertEqual(fc.discover_devkit(), ["frame.local"])
+        self.assertEqual(seen[0][0], "/usr/bin/dns-sd")
+        self.assertEqual(seen[1][0], "/usr/bin/dns-sd")
+
+    def test_config_lock_acquires_and_releases_posix_lock(self):
+        import tempfile
+        from unittest import mock
+        if fc.os.name == "nt":
+            self.skipTest("POSIX fcntl lock test")
+        import fcntl
+        calls = []
+        with tempfile.TemporaryDirectory() as d:
+            saved = fc.SSH_DIR
+            fc.SSH_DIR = Path(d)
+            try:
+                with mock.patch.object(fcntl, "lockf", side_effect=lambda fh, op: calls.append(op)):
+                    with fc.config_lock():
+                        pass
+            finally:
+                fc.SSH_DIR = saved
+        self.assertEqual(calls, [fcntl.LOCK_EX | fcntl.LOCK_NB, fcntl.LOCK_UN])
+
+    def test_interactive_ip_retry_and_macos_local_network_hint(self):
+        import tempfile
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as d:
+            saved = fc.SSH_DIR, fc.CONFIG, fc.KEY, fc.DEVKIT_KEY, fc.FRAME_ALIAS, fc.BEGIN, fc.END
+            fc.SSH_DIR = Path(d)
+            fc.CONFIG = Path(d) / "config"
+            fc.KEY = Path(d) / "id_ed25519_frame"
+            fc.DEVKIT_KEY = Path(d) / "id_rsa_frame_devkit"
+            said = []
+            try:
+                # 1. Invalid / unreachable retry then valid IP reaches setup and succeeds.
+                picks = [None, None, ("192.168.1.42", 22)]
+                with mock.patch.object(fc, "pick_host", side_effect=picks) as pick, \
+                     mock.patch.object(fc.frame_host, "MAC", True), \
+                     mock.patch.object(fc, "say", side_effect=said.append), \
+                     mock.patch("builtins.input", side_effect=["192.168.1.99", " 192.168.1.42 "]), \
+                     mock.patch.object(fc, "make_key"), \
+                     mock.patch.object(fc, "key_login_works", return_value=True):
+                    rc = fc.main(["--alias", "frame-mac"])
+                self.assertEqual(rc, 0)
+                self.assertEqual([c.args[0] for c in pick.call_args_list], [None, "192.168.1.99", "192.168.1.42"])
+                self.assertTrue(any("Local Network" in line for line in said))
+                self.assertIn("HostName 192.168.1.42", fc.CONFIG.read_text(encoding="utf-8"))
+
+                # 2. KeyboardInterrupt / empty input exits 1 cleanly without traceback.
+                for exc_or_val in (KeyboardInterrupt(), EOFError(), "   "):
+                    side = exc_or_val if isinstance(exc_or_val, BaseException) else [exc_or_val]
+                    with mock.patch.object(fc, "pick_host", return_value=None), \
+                         mock.patch.object(fc, "say"), \
+                         mock.patch("builtins.input", side_effect=side):
+                        self.assertEqual(fc.main([]), 1)
+            finally:
+                fc.SSH_DIR, fc.CONFIG, fc.KEY, fc.DEVKIT_KEY, fc.FRAME_ALIAS, fc.BEGIN, fc.END = saved
+
+    def test_connect_sh_prompts_for_ip_and_avoids_broken_relative_command(self):
+        import os
+        import shutil
+        import subprocess
+        import tempfile
+        script = ROOT / "scripts" / "connect.sh"
+        bash = shutil.which("bash")
+        if bash:
+            chk = subprocess.run([bash, "-n", str(script)], capture_output=True, text=True)
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+        zsh = shutil.which("zsh")
+        if not zsh:
+            self.skipTest("needs zsh to execute connect.sh")
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp) / "bin"
+            bindir.mkdir()
+            for tool in ("nc", "ssh", "dns-sd"):
+                stub = bindir / tool
+                stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+                stub.chmod(0o755)
+            env = {**os.environ, "HOME": tmp, "PATH": f"{bindir}:{os.environ.get('PATH', '')}"}
+            res = subprocess.run([zsh, str(script)], input="bad host!\n\n", capture_output=True, text=True,
+                                 env=env, timeout=15)
+            self.assertEqual(res.returncode, 1)
+            self.assertIn("Type the Frame's IP address", res.stderr)
+            self.assertIn("isn't a host name or IP address", res.stderr)
+            self.assertNotIn("scripts/connect.sh 192.168.x.y", res.stderr)
 
 
 if __name__ == "__main__":

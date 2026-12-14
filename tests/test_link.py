@@ -906,6 +906,18 @@ class Connecting(unittest.TestCase):
         path = next(o for o in self.link.host_opts(long_alias, None) if o.startswith("ControlPath="))
         self.assertLess(len(path) - len("ControlPath=") - len("%C") + 40 + 17, 104)  # fits a macOS socket path
 
+    def test_a_job_started_before_the_first_attempt_keeps_its_original_alias_route(self):
+        self.link.override = 'frame-bare'
+        self.hosts({'localhost': 'ok'})
+        with mock.patch.object(self.link, 'run', lambda: None), \
+             mock.patch.object(fl, 'ssh_g', return_value=('localhost', self.port, 'tester', False)):
+            self.link.start()
+        self.link.work = lambda: 1
+        with mock.patch.object(fl, 'ssh_g', return_value=('elsewhere.invalid', 2222, 'other', False)):
+            self.link.connect(['start'])
+        self.assertEqual(self.link.snapshot()['via']['host'], 'localhost')
+        self.assertIn('HostName=localhost', self.link.ssh_route()[1])
+
     def test_a_bare_alias_keeps_its_pinned_route_for_reconnects_and_terminals(self):
         self.link.override = "frame-bare"
         self.hosts({"localhost": "ok"})

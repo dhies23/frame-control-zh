@@ -22,6 +22,30 @@ import os
 import time
 
 _events = 0
+_PROC_PHASES = frozenset((
+    'module-import-started',
+    'module-import-finished',
+    'socket-listening',
+    'socket-connection-accepted',
+))
+
+def _self_proc_stats():
+    try:
+        with open('/proc/self/stat', 'rb') as stream:
+            raw = stream.read(4097)
+        if len(raw) > 4096:
+            return None
+        fields = raw.rsplit(b')', 1)[1].decode('ascii').split()
+        stats = dict(ppid=int(fields[1]), userTicks=int(fields[11]),
+                     systemTicks=int(fields[12]), threadCount=int(fields[17]),
+                     startTicks=int(fields[19]))
+        try:
+            stats['clockTicksPerSecond'] = os.sysconf('SC_CLK_TCK')
+        except (AttributeError, OSError, ValueError):
+            pass
+        return stats
+    except (OSError, ValueError, IndexError, UnicodeError):
+        return None
 
 def record(phase, error=None):
     global _events
@@ -29,6 +53,10 @@ def record(phase, error=None):
         return
     _events += 1
     event = dict(phase=phase, pid=os.getpid(), monotonicNs=time.monotonic_ns())
+    if phase in _PROC_PHASES:
+        stats = _self_proc_stats()
+        if stats is not None:
+            event.update(stats)
     if error is not None:
         event['errorType'] = type(error).__name__
     try:

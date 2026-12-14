@@ -13,6 +13,8 @@ ship other people's software, unchanged, each under its own licence:
 | Mozilla's CA certificate list, as published by curl | Desktop apps | MPL-2.0 | https://curl.se/docs/caextract.html |
 | Electron | Desktop apps | MIT (Chromium: BSD-3-Clause and others) | `LICENSE` and `LICENSES.chromium.html` in the app |
 | hls.js 1.6.13 light build | Desktop apps, for Steam trailers where the browser lacks native HLS playback | Apache-2.0 | [provenance](ui/vendor/README.md), [license](ui/vendor/hls-LICENSE) |
+| transformers.js 4.3.2 (`transformers.min.js`) and ONNX Runtime Web 1.31.0-dev.20260914 (`ort-wasm-simd-threaded`) | Desktop apps, for voice input in the thank-you card | Apache-2.0 (transformers.js), MIT (ONNX Runtime) | [provenance](ui/vendor/transformers-4.3.2/README.md), licences in [ui/vendor/transformers-4.3.2](ui/vendor/transformers-4.3.2) |
+| OpenAI Whisper tiny, as converted to ONNX by [onnx-community/whisper-tiny](https://huggingface.co/onnx-community/whisper-tiny) | Not shipped: downloaded from Hugging Face the first time voice input is used, pinned and checked ([ui/frame_voice.py](ui/frame_voice.py)) | Apache-2.0 | [model card](https://huggingface.co/openai/whisper-tiny) |
 | GStreamer 1.x, a few of its plugins and the libraries they need, as [MSYS2](https://packages.msys2.org/) builds them | Windows app only, for the experimental [PC in the headset](docs/pc-in-headset.md) | LGPL-2.1-or-later and others (per package); the GPL x264 encoder is left out | `libraries.json` (exact package versions) and the `licenses` folder in the app's `desktop/bundle` folder |
 
 Frame Control starts KDE Connect and talks to it over its network protocol;

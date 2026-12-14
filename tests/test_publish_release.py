@@ -15,6 +15,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from release_writer_fixture import REF, workflow_checkout, writer_remote
+from test_release_workflow import CHECKSUM_STEP, UPLOAD_STEP, step_script
+
 ROOT = Path(__file__).resolve().parent.parent
 FAKEGH = ROOT / "tests" / "fakegh"
 INSTALLERS = ["Frame-Control-mac-arm64.dmg", "Frame-Control-mac-arm64.zip",
@@ -66,17 +69,20 @@ def asset_audit(release, tag="v9.8.7"):
 
 class PublishRelease(unittest.TestCase):
     def run_script(self, releases, *args, tags="v9.8.7", gates=None,
-                   corrupt_manifest_readback=False, smoke=None, audit=None,
-                   local_head=None, local_dirty=False, local_status_fail=False,
-                   local_version="9.8.7"):
+                   corrupt_manifest_readback=False, smoke=None, audit=None, swap_on_upload=(),
+                   local_head=None, local_dirty=False, local_status_fail=False, qualified=None,
+                   local_version="9.8.7", overlap=None, ambiguous_patch=False, occupied=False,
+                   cancelled_retry=False, after_readback=""):
         d = Path(tempfile.mkdtemp())
+        self.fixture = d
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
         checkout = d / "checkout"
         scripts = checkout / "scripts"
         scripts.mkdir(parents=True)
         for name in ("publish-release.sh", "verify-release-gates.py",
                      "verify-frame-smoke-result.py", "release-checksums.py",
-                     "verify-release-asset-audit.py", "release-safety-note.md"):
+                     "verify-release-asset-audit.py", "release-safety-note.md",
+                     "verify-release-qualified.py", "release-writer.sh"):
             shutil.copy2(ROOT / "scripts" / name, scripts / name)
         app = checkout / "app"
         app.mkdir()
@@ -112,15 +118,46 @@ class PublishRelease(unittest.TestCase):
                 clean_smoke if smoke is None or isinstance(smoke, str) else smoke))
         matching = next((r for r in releases if r.get('tag_name') == tags), None)
         matching = matching or next((r for r in releases if r.get('name', '').startswith('Frame Control 9.8.7')), None)
+        if qualified is None and matching:
+            # What scripts/release-qualifier.py posts for exactly this draft.
+            sums = next((a["digest"] for a in matching["assets"] if a["name"] == "SHA256SUMS"), None)
+            qualified = [{"state": "success", "description":
+                          f"qualified release {matching['id']} SHA256SUMS {sums[7:]} (headset smoke 13/13)"}
+                         ] if sums else []
+        (d / "statuses.json").write_text(json.dumps(
+            [dict(item, sha=tag_commit, context=item.get("context", "frame-control/release-qualified"))
+             for item in (qualified or [])]))
         if audit is not False and matching:
             (d / 'asset-audit.json').write_text(json.dumps(
                 asset_audit(matching, tags) if audit is None else audit))
         env = dict(os.environ, PATH="%s:%s" % (FAKEGH, os.environ["PATH"]),
                    FAKEGH_RELEASES=str(d / "releases.json"), FAKEGH_TAGS=tags,
                    FAKEGH_LOG=str(d / "log"), FAKEGH_UPLOAD=str(d / "upload.json"),
-                   FAKEGH_GATES=str(d / "gates.json"),
-                   FAKEGH_CORRUPT_MANIFEST_READBACK="1" if corrupt_manifest_readback else "0")
+                   FAKEGH_GATES=str(d / "gates.json"), FAKEGH_STATUSES=str(d / "statuses.json"),
+                   FAKEGH_CORRUPT_MANIFEST_READBACK="1" if corrupt_manifest_readback else "0",
+                   FAKEGH_SWAP_ON_UPLOAD=",".join(swap_on_upload),
+                   FAKEGH_AFTER_READBACK=after_readback, **writer_remote(d))
         env.pop("FRAME_SMOKE_RESULT", None)
+        if cancelled_retry:
+            hook = d / "writer.git/hooks/post-receive"
+            hook.write_text('#!/bin/sh\ncat ../cancelled.json > "$FAKEGH_GATES"\n')
+            hook.chmod(0o755)
+            (d / "cancelled.json").write_text(json.dumps({
+                "tag_commit": tag_commit, "release_attempts": 2, "release_conclusion": "cancelled"}))
+        if occupied:
+            subprocess.run(["git", "-C", str(checkout), "push", "-q", str(d / "writer.git"),
+                            f"HEAD:{REF}"], check=True)
+        if ambiguous_patch:
+            env["FAKEGH_AMBIGUOUS_PATCH"] = "1"
+        if overlap:
+            worker = d / "worker"
+            workflow_checkout(worker)
+            step = worker / "upload.sh"
+            (worker / INSTALLERS[0]).write_bytes(b"replacement")
+            script = step_script(overlap).replace("${{ matrix.files }}", INSTALLERS[0])
+            step.write_text("sleep() { exit 75; }\n" + script)
+            env.update(FAKEGH_AFTER_FINAL_GET=str(step), FAKEGH_ALLOW_RELEASE_UPLOAD="1",
+                       GH_REPO="saphid/frame-control", GITHUB_REF_NAME="v9.8.7")
         if smoke is not False:
             env["FRAME_SMOKE_RESULT"] = str(d / "smoke.json")
         if audit is not False:
@@ -132,6 +169,51 @@ class PublishRelease(unittest.TestCase):
         log = [json.loads(line) for line in (d / "log").read_text().splitlines()] if (d / "log").exists() else []
         upload = json.loads((d / "upload.json").read_text()) if (d / "upload.json").exists() else None
         return p, log, upload
+
+    def writer_refs(self):
+        return subprocess.check_output(["git", "-C", str(self.fixture / "writer.git"),
+                                        "for-each-ref", "--format=%(refname)"], text=True).splitlines()
+
+    @unittest.skipUnless(os.name == "posix", "uses a shell hook in the disposable Git remote")
+    def test_retry_cancelled_at_lease_acquisition_blocks_manifest_and_publication(self):
+        result, log, upload = self.run_script([draft()], "v9.8.7", cancelled_retry=True)
+        self.assert_refused_before_any_change(result, log, upload, "completed/cancelled")
+        self.assertEqual(self.writer_refs(), [])
+
+    @unittest.skipUnless(os.name == "posix" and shutil.which("jq"), "workflow needs bash and jq")
+    def test_workflow_cannot_replace_assets_between_final_get_and_patch(self):
+        for step, target in ((UPLOAD_STEP, INSTALLERS[0]), (CHECKSUM_STEP, "SHA256SUMS")):
+            with self.subTest(target=target):
+                original = draft(tag_name="v9.8.7")
+                result, log, _ = self.run_script([original], "v9.8.7", overlap=step)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                code, error = json.loads((self.fixture / "worker/upload.json").read_text())
+                [published] = json.loads((self.fixture / "releases.json").read_text())
+                self.assertIs(published["draft"], False)
+                self.assertEqual(published["assets"][:-1], original["assets"], (target, code, error))
+                self.assertEqual(published["assets"][-1]["name"], "update.json")
+                self.assertNotEqual(code, 0, error)
+                self.assertIn(REF, error)
+                self.assertFalse(any(call[:2] == ["release", "upload"] or "DELETE" in call for call in log))
+                self.assertEqual(self.writer_refs(), [])
+
+    def test_unconfirmed_publication_retains_the_writer_lease(self):
+        result, _, _ = self.run_script([draft()], "v9.8.7", ambiguous_patch=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Unconfirmed release write", result.stderr)
+        self.assertEqual(self.writer_refs(), [REF])
+
+    def test_publisher_refuses_an_active_writer_but_dry_run_never_locks(self):
+        for args in (("v9.8.7",), ("--dry-run", "v9.8.7")):
+            result, log, upload = self.run_script([draft()], *args, occupied=True)
+            if args[0] == "--dry-run":
+                self.assertEqual(result.returncode, 0, result.stderr)
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Cannot acquire", result.stderr)
+            self.assertEqual(self.writer_refs(), [REF])
+            self.assertIsNone(upload)
+            self.assertFalse(any("-X" in call for call in log))
 
     def test_publishes_an_untagged_draft_by_title_with_the_tag_page(self):
         old = {"id": 7, "name": "update.json", "size": 1, "digest": None}
@@ -157,6 +239,106 @@ class PublishRelease(unittest.TestCase):
         self.assertIn("downloaded update.json differs", p.stderr)
         self.assertIsNotNone(upload)
         self.assertFalse(any("PATCH" in call for call in log))
+
+    def test_late_gate_or_qualification_failure_alone_blocks_publication(self):
+        for change, error in (("ci", "release.yml run 502 is completed/failure"),
+                              ("status", "is failure: qualification revoked")):
+            with self.subTest(change=change):
+                result, log, upload = self.run_script([draft()], "v9.8.7", after_readback=change)
+                self.assertIsNotNone(upload)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn(error, result.stderr)
+                self.assertFalse(any("PATCH" in call for call in log))
+                self.assertEqual(self.writer_refs(), [])
+
+    def test_final_draft_requires_the_single_verified_manifest(self):
+        for change in ("missing", "duplicate", "id", "size", "digest"):
+            with self.subTest(change=change):
+                result, log, upload = self.run_script([draft()], "v9.8.7", after_readback=change)
+                self.assertIsNotNone(upload)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("assets changed while publishing", result.stderr)
+                self.assertFalse(any("PATCH" in call for call in log))
+                self.assertEqual(self.writer_refs(), [])
+
+    def qualified_status(self, release, state="success", sums=None, rid=None):
+        sums = sums or next(a["digest"][7:] for a in release["assets"] if a["name"] == "SHA256SUMS")
+        return {"state": state, "description":
+                f"qualified release {rid or release['id']} SHA256SUMS {sums} (headset smoke 13/13)"}
+
+    def assert_refused_before_any_change(self, p, log, upload, text):
+        self.assertNotEqual(p.returncode, 0, p.stdout)
+        self.assertIn(text, p.stderr)
+        self.assertIsNone(upload)
+        self.assertFalse(any("-X" in call for call in log), log)
+
+    def test_publishes_only_the_qualified_draft_and_sha256sums(self):
+        rel = draft()
+        p, log, upload = self.run_script([rel], "v9.8.7", qualified=[self.qualified_status(rel)])
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        sums = rel["assets"][-1]["digest"][7:]
+        self.assertIn(f"qualified: release 42 with SHA256SUMS {sums}", p.stdout)
+        self.assertTrue(any("PATCH" in call for call in log))
+
+    def test_refuses_installers_changed_since_qualification(self):
+        # The qualifier saw other installer bytes: its SHA256SUMS digest differs.
+        p, log, upload = self.run_script([draft()], "v9.8.7",
+                                         qualified=[self.qualified_status(draft(), sums="f" * 64)])
+        self.assert_refused_before_any_change(p, log, upload, "re-run scripts/release-qualifier.py")
+        self.assertIn("SHA256SUMS " + "f" * 64, p.stderr)
+
+    def test_refuses_installers_replaced_while_publishing(self):
+        installer = "Frame-Control-Setup-x64.exe"
+        for names in ((installer,), ("SHA256SUMS",), (installer, "SHA256SUMS")):
+            with self.subTest(replaced=names):
+                result, log, upload = self.run_script([draft()], "v9.8.7", swap_on_upload=names)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertIn("the draft's assets changed while publishing", result.stderr)
+                self.assertIsNotNone(upload)
+                self.assertFalse(any("PATCH" in call for call in log), log)
+
+    def test_accepts_only_the_manifest_changing_while_publishing(self):
+        release = draft()
+        release["assets"].append({"id": 7, "name": "update.json", "size": 1, "digest": None})
+        result, log, upload = self.run_script([release], "v9.8.7")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNotNone(upload)
+        [updated] = json.loads((self.fixture / "releases.json").read_text())
+        self.assertEqual([asset["id"] for asset in updated["assets"] if asset["name"] == "update.json"], [901])
+        self.assertTrue(any("PATCH" in call for call in log), log)
+
+    def test_refuses_without_a_qualifying_status(self):
+        p, log, upload = self.run_script([draft()], "v9.8.7", qualified=[])
+        self.assert_refused_before_any_change(p, log, upload, "no frame-control/release-qualified status")
+
+    def test_refuses_a_success_that_only_contains_the_qualification_text(self):
+        release = draft()
+        status = self.qualified_status(release)
+        status["description"] = "un" + status["description"]
+        result, log, upload = self.run_script([release], "v9.8.7", qualified=[status])
+        self.assert_refused_before_any_change(result, log, upload, "does not name a release")
+
+    def test_refuses_when_the_newest_qualification_is_not_success(self):
+        rel = draft()
+        for state in ("pending", "failure"):
+            with self.subTest(state=state):
+                newest = {"state": state, "description": "headset unreachable over SSH (frame)"}
+                p, log, upload = self.run_script([rel], "v9.8.7",
+                                                 qualified=[newest, self.qualified_status(rel)])
+                self.assert_refused_before_any_change(p, log, upload, f"is {state}: headset unreachable")
+
+    def test_refuses_a_qualification_of_another_draft(self):
+        p, log, upload = self.run_script([draft()], "v9.8.7",
+                                         qualified=[self.qualified_status(draft(), rid=41)])
+        self.assert_refused_before_any_change(p, log, upload, "qualified release 41")
+
+    def test_dry_run_needs_no_qualification(self):
+        # The qualifier runs the dry run before it posts its status.
+        p, log, upload = self.run_script([draft()], "--dry-run", "v9.8.7", qualified=[])
+        self.assertEqual(p.returncode, 0, p.stderr + p.stdout)
+        self.assertNotIn("qualified", p.stdout + p.stderr)
+        self.assertIsNone(upload)
+        self.assertFalse(any("-X" in call for call in log), log)
 
     def test_an_untagged_draft_may_carry_a_subtitle(self):
         p, log, upload = self.run_script([draft(name="Frame Control 9.8.7: faster")], "v9.8.7")
@@ -445,6 +627,15 @@ class PublishRelease(unittest.TestCase):
         self.assertIn('outside the audited installer set', p.stderr)
         self.assertIsNone(upload)
         self.assertFalse(any('-X' in call for call in log))
+
+    def test_leftover_manifest_cannot_alias_an_installer_or_repeat(self):
+        release = draft()
+        manifest = {"name": "update.json", "id": 7, "size": 1, "digest": None}
+        for extras in ([dict(manifest, id=release["assets"][0]["id"])],
+                       [manifest, dict(manifest, id=8)]):
+            with self.subTest(extras=extras):
+                result, log, upload = self.run_script([draft(assets=release["assets"] + extras)], "v9.8.7")
+                self.assert_refused_before_any_change(result, log, upload, "duplicate")
 
     def test_refuses_a_prior_cancelled_installer_after_successful_rerun(self):
         gates = {"release_attempts": 2,

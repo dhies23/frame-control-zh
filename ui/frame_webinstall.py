@@ -41,7 +41,7 @@ CHUNK = 1 << 20
 LOCAL_HOSTS = ("localhost", "127.0.0.1")
 # Off by default: otherwise any website could make the app fetch from local services.
 LOCAL_LINKS_ENV = "FRAME_CONTROL_LOCAL_LINKS"
-USER_AGENT = "FrameControl (+https://github.com/saphid/steam-frame)"
+USER_AGENT = "FrameControl (+https://github.com/saphid/frame-control)"
 # What dispatch() can install, by file extension.
 KINDS = {".apk": "apk", ".zip": "title", ".exe": "title"}
 KIND_LABEL = {"apk": "Android app (APK)", "title": "Linux/Windows title"}

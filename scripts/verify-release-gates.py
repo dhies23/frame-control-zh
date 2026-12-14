@@ -42,6 +42,22 @@ class GateError(Exception):
     pass
 
 
+class GateReadError(GateError):
+    """GitHub could not be read; the release qualifier retries instead of failing."""
+
+
+class GatePending(GateError):
+    """A required run or job has not finished, or has not started at this commit.
+
+    The release qualifier waits on these instead of reporting a failure. The
+    publisher refuses them exactly like any other gate error.
+    """
+
+    def __init__(self, message, workflow=None):
+        super().__init__(message)
+        self.workflow = workflow
+
+
 def api(path):
     # publish-release.sh already requires sh. Resolve gh through that same
     # shell: on Git Bash, Python's Windows CreateProcess skips an extensionless
@@ -53,13 +69,13 @@ def api(path):
             capture_output=True, check=False, timeout=60,
         )
     except (OSError, subprocess.TimeoutExpired) as error:
-        raise GateError(f"GitHub gate read failed for {path}: {error}") from error
+        raise GateReadError(f"GitHub gate read failed for {path}: {error}") from error
     if result.returncode:
-        raise GateError(f"GitHub gate read failed for {path}: {result.stderr.strip()}")
+        raise GateReadError(f"GitHub gate read failed for {path}: {result.stderr.strip()}")
     try:
         data = json.loads(result.stdout)
     except json.JSONDecodeError as error:
-        raise GateError(f"invalid GitHub gate response for {path}: {error}") from error
+        raise GateReadError(f"invalid GitHub gate response for {path}: {error}") from error
     if not isinstance(data, dict):
         raise GateError(f"invalid GitHub gate response for {path}: expected JSON object")
     return data
@@ -107,7 +123,7 @@ def exact_runs(workflow, branch, sha, event):
     matching = [run for run in runs if run.get("head_sha") == sha
                 and run.get("head_branch") == branch and run.get("event") in events]
     if not matching:
-        raise GateError(f"no exact {workflow} {event} run for {branch} at {sha}")
+        raise GatePending(f"no exact {workflow} {event} run for {branch} at {sha}", workflow)
     return sorted(matching, key=lambda item: item["id"])
 
 
@@ -133,7 +149,11 @@ def successful_jobs(run, required):
         bad = [f"{job.get('name')}: {job.get('status')}/{job.get('conclusion')}"
                for job in jobs if job.get("status") != "completed" or job.get("conclusion") != "success"]
         if bad:
-            raise GateError(f"run {run['id']} attempt {number} has unfinished, failed, cancelled, or skipped jobs: {bad}")
+            message = f"run {run['id']} attempt {number} has unfinished, failed, cancelled, or skipped jobs: {bad}"
+            if all(job.get("status") != "completed" for job in jobs
+                   if job.get("status") != "completed" or job.get("conclusion") != "success"):
+                raise GatePending(message)
+            raise GateError(message)
         latest_jobs = jobs
     names = [job["name"] for job in latest_jobs]
     if not required.issubset(names):
@@ -142,11 +162,10 @@ def successful_jobs(run, required):
     print(f"gate passed: {run.get('html_url')} ({len(latest_jobs)} jobs, {attempt} attempts)")
 
 
-def main(tag, smoke_result):
+def check_ci(tag):
+    """Check every exact-commit CI gate for tag and return the tag's commit."""
     if not tag.startswith("v") or not tag[1:]:
         raise GateError("expected a version tag beginning with v")
-    if not smoke_result:
-        raise GateError("FRAME_SMOKE_RESULT is required for the locked real Frame smoke gate")
     sha = tag_commit(tag)
     # Path filters may omit ownership, signed-package and sample workflows on a
     # version-only main commit; manual runs there supply the same runtime/package
@@ -164,9 +183,20 @@ def main(tag, smoke_result):
     )
     for workflow, branch, events, required in requirements:
         for run in exact_runs(workflow, branch, sha, events):
-            if run.get("status") != "completed" or run.get("conclusion") != "success":
+            if run.get("status") != "completed":
+                raise GatePending(f"{workflow} run {run['id']} is {run.get('status')}/{run.get('conclusion')}")
+            if run.get("conclusion") != "success":
                 raise GateError(f"{workflow} run {run['id']} is {run.get('status')}/{run.get('conclusion')}")
             successful_jobs(run, required)
+    return sha
+
+
+def main(tag, smoke_result):
+    if not tag.startswith("v") or not tag[1:]:
+        raise GateError("expected a version tag beginning with v")
+    if not smoke_result:
+        raise GateError("FRAME_SMOKE_RESULT is required for the locked real Frame smoke gate")
+    sha = check_ci(tag)
     command = [sys.executable, str(Path(__file__).with_name("verify-frame-smoke-result.py")),
                smoke_result, sha]
     try:

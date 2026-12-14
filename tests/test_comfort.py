@@ -339,6 +339,66 @@ class SensorTests(unittest.TestCase):
                 comfort.save({'active': False})
             self.assertFalse((Path(tmp) / 'session.tmp').exists())
 
+    def test_status_comfort_active_is_read_only_and_boot_aware(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            session_file = Path(tmp) / '.local/state/frame-control/comfort/session.json'
+            with patch.object(status, 'HOME', tmp), \
+                 patch.object(status.subprocess, 'run') as sub_run:
+                # Missing state file -> False, zero subprocesses.
+                self.assertFalse(status.comfort_active())
+                sub_run.assert_not_called()
+
+                session_file.parent.mkdir(parents=True)
+                # Inactive session -> False.
+                session_file.write_text(json.dumps({'active': False, 'boot': 'boot-one'}), encoding='utf-8')
+                self.assertFalse(status.comfort_active())
+
+                # Active session on current boot -> True.
+                session_file.write_text(json.dumps({'active': True, 'boot': 'boot-one'}), encoding='utf-8')
+                orig_read = status.read
+                def fake_read(path):
+                    if path == '/proc/sys/kernel/random/boot_id':
+                        return 'boot-one'
+                    return orig_read(path)
+                with patch.object(status, 'read', side_effect=fake_read):
+                    self.assertTrue(status.comfort_active())
+
+                # Active session from an earlier boot (headset rebooted) -> False.
+                def reboot_read(path):
+                    if path == '/proc/sys/kernel/random/boot_id':
+                        return 'boot-two'
+                    return orig_read(path)
+                with patch.object(status, 'read', side_effect=reboot_read):
+                    self.assertFalse(status.comfort_active())
+
+                # Corrupt or non-object JSON -> False without modifying disk.
+                for bad in ('{broken', 'null', '[]', '"yes"', '{"active": "yes"}'):
+                    session_file.write_text(bad, encoding='utf-8')
+                    self.assertFalse(status.comfort_active(), bad)
+                    self.assertEqual(session_file.read_text(encoding='utf-8'), bad)
+
+                sub_run.assert_not_called()
+
+        # status() payload exposes comfortActive boolean.
+        with patch.object(status, 'process_names', return_value=set()), \
+             patch.object(status, 'performance', return_value={}), \
+             patch.object(status, 'os_release', return_value={}), \
+             patch.object(status, 'uptime', return_value=1.0), \
+             patch.object(status, 'battery', return_value=None), \
+             patch.object(status, 'power_source', return_value=None), \
+             patch.object(status, 'disk', return_value=None), \
+             patch.object(status, 'memory', return_value=None), \
+             patch.object(status, 'max_temp', return_value=None), \
+             patch.object(status, 'thermal_alerts', return_value=None), \
+             patch.object(status, 'wifi', return_value=None), \
+             patch.object(status, 'ip_addr', return_value=None), \
+             patch.object(status, 'volume', return_value=None), \
+             patch.object(status, 'port_listening', return_value=False), \
+             patch.object(status, 'games', return_value=[]), \
+             patch.object(status, 'flatpaks', return_value=[]), \
+             patch.object(status, 'comfort_active', return_value=True):
+            self.assertIs(status.status()['comfortActive'], True)
+
 
 class DesktopBundleTests(unittest.TestCase):
     """server.comfort runs the copy cached on the headset; the sources go only when it's missing."""

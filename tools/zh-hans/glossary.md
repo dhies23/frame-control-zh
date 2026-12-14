@@ -91,3 +91,27 @@ Frame Control、Steam、SteamVR、SteamOS、Steam Deck、Valve、Frame（指头�
 - 不要输出引号（`'`、`"`、`` ` ``）、反斜杠、`<`、`>`、`&`（除上面允许的实体外）。需要引号时用中文引号「」或“”。
 - 不要翻译纯英文的键名、类名、事件名、URL。
 - 一条原文如果已经是中文/日文，原样返回（不要改写）。
+
+## 0.4.68 新增模块的术语
+| 英文 | 中文 |
+|---|---|
+| voice input / speech | 语音输入 / 语音 |
+| what next / what's next | 接下来做什么 |
+| setup wizard | 设置向导 |
+| community | 社区 |
+| thanks card | 致谢 |
+| capture / capture UI | 采集 / 采集界面（截图与录屏） |
+| input pad | 输入面板 |
+| store UI | 商店界面 |
+| custom artwork | 自定义封面 |
+| artwork slot | 封面槽位 |
+| rollback | 回滚 |
+| update health | 更新检查 |
+| clipboard image | 剪贴板图片 |
+| shell path | Shell 路径 |
+| tunnel download | 隧道下载 |
+| first day / welcome | 首次使用 / 欢迎 |
+| starter apps | 入门应用 |
+| sideload | 侧载 |
+| paired / pairing | 已配对 / 配对 |
+| server restart | 重启服务端 |

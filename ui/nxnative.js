@@ -3,7 +3,7 @@
   'use strict';
   const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   function sourceRows(sources, busy) {
-    return sources.map(s => `<div class="nxnative-source"><div><strong>${escape(s.name)}</strong><p class="sub">${escape(s.location || '')}</p>${s.error ? `<p class="sub warn">${escape(s.error)}</p>` : ''}</div><button type="button" class="small" data-nx-remove="${escape(s.id)}" ${busy ? 'disabled' : ''} aria-label="Remove ${escape(s.name)}">移除</button></div>`).join('') || '<p class="sub">还没有游戏来源。请在上方添加目录或文件夹。</p>';
+    return sources.map(s => `<div class="nxnative-source"><div><strong>${escape(s.name)}</strong><p class="sub">${escape(s.location || '')}</p>${s.error ? `<p class="sub warn">${escape(s.error)}</p>` : ''}</div><button type="button" class="small" data-nx-remove="${escape(s.id)}" ${busy ? 'disabled' : ''} aria-label="移除 ${escape(s.name)}">移除</button></div>`).join('') || '<p class="sub">还没有游戏来源。请在上方添加目录或文件夹。</p>';
   }
   function gameRows(games, query, busy) {
     const q = query.trim().toLocaleLowerCase();
@@ -85,14 +85,14 @@
     };
     get('nxnativeSources').onclick = event => {
       const button = event.target.closest('[data-nx-remove]');
-      if (button) action({action:'remove', source:button.dataset.nxRemove}, 'Remove game source');
+      if (button) action({action:'remove', source:button.dataset.nxRemove}, '移除游戏源');
     };
     get('nxnativeGames').onclick = event => {
       if (event.target.closest('[data-nx-prepare]')) {
         const guide = get('nxnativePreparation'); guide.open = true; guide.scrollIntoView?.({block:'nearest'}); return;
       }
       const button = event.target.closest('[data-nx-install]');
-      if (button && !button.disabled) action({action:'install', source:button.dataset.nxSource, id:button.dataset.nxInstall}, 'Install NxNative game');
+      if (button && !button.disabled) action({action:'install', source:button.dataset.nxSource, id:button.dataset.nxInstall}, '安装 NxNative 游戏');
     };
     return {open, load, action, state};
   }

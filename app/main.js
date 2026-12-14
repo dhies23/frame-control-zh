@@ -1,7 +1,7 @@
 // Frame Control as a desktop app (macOS, Windows, Linux): starts ui/server.py on
 // a free loopback port and shows it in a native window. The server does all the
 // work over the `frame` SSH alias; this file only hosts it.
-const { app, BrowserWindow, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, session, shell } = require("electron");
+const { app, BrowserWindow, ClipboardItem, Menu, Notification, Tray, clipboard, dialog, ipcMain, nativeImage, screen, session, shell, systemPreferences } = require("electron");
 const { execFile, spawn } = require("child_process");
 const { promisify } = require("util");
 const fs = require("fs");
@@ -11,9 +11,12 @@ const os = require("os");
 const path = require("path");
 const { SCHEME, parseInstallLink, linkFromArgv } = require("./install-link");
 const updater = require("./updater");
-const { preferenceStore } = require("./preferences");
+const { createHealth, SURVIVE_MS } = require("./update-health");
+const { preferenceStore, clampWindowBounds, MIN_WINDOW_BOUNDS } = require("./preferences");
+const { createPathResolver } = require("./shell-path");
 const { createLoginItem } = require("./login-item");
 const { createMetaSignIn } = require("./meta-signin");
+const { writeImageToClipboard } = require("./clipboard-image");
 
 const run = promisify(execFile);
 
@@ -30,8 +33,13 @@ const LOG_DIR = IS_MAC ? path.join(os.homedir(), "Library", "Logs", "Frame Contr
 const LOG = path.join(LOG_DIR, "server.log");
 const BG = "#0d1117";
 const FRAME = process.env.FRAME_ALIAS || "frame";
+const DISCORD_URL = "https://discord.gg/eq8VMhqGYw";  // permanent invite
 const preferences = preferenceStore(path.join(app.getPath("userData"), "client-preferences.json"));
 const loginItem = createLoginItem({ electronApp: app });
+// Whether this version starts and keeps running after an update (app/update-health.js).
+const health = createHealth({ file: path.join(app.getPath("userData"), "update-health.json"),
+                              version: app.getVersion(), isNewer: updater.isNewer });
+const rollbackCache = updater.rollbackCache(path.join(app.getPath("userData"), "rollback"));
 
 let server = null;
 let url = null;
@@ -42,25 +50,13 @@ let python = null;
 
 // Apps launched from Finder get PATH=/usr/bin:/bin:/usr/sbin:/sbin, which misses
 // Homebrew's python3, rsync and adb (desktop launchers on Linux can be as bare).
-// Take PATH from the login shell instead. Windows has no login shell to ask.
-// Runs asynchronously so a slow shell profile can't freeze the window.
-let cachedPath = null;
-async function loginPath() {
-  if (IS_WIN) return process.env.PATH || "";
-  if (cachedPath) return cachedPath;
-  const shellPath = os.userInfo().shell || process.env.SHELL || (IS_MAC ? "/bin/zsh" : "/bin/sh");
-  const extra = IS_MAC ? ["/opt/homebrew/bin", "/usr/local/bin", path.join(os.homedir(), ".homebrew", "bin")] : [];
-  let fromShell = "";
-  try {
-    const { stdout } = await run(shellPath, ["-ilc", 'printf "\\n__PATH__%s__PATH__" "$PATH"'],
-                                 { encoding: "utf8", timeout: 5000 });
-    fromShell = (stdout.match(/__PATH__(.*)__PATH__/) || [])[1] || "";
-  } catch {}
-  const parts = [...fromShell.split(":"), ...(process.env.PATH || "").split(":"), ...extra];
-  const joined = [...new Set(parts.filter(Boolean))].join(":");
-  if (fromShell) cachedPath = joined;  // retry next time if the shell didn't answer
-  return joined;
-}
+// Packaged macOS/Linux builds skip login-shell probing when bundled Python and
+// /usr/bin/ssh are already present; otherwise probe with non-interactive -lc (2 s).
+const BUNDLED_PYTHON = path.join(ROOT, "python", ...(IS_WIN ? ["python.exe"] : ["bin", "python3"]));
+const FAST_RUNTIME = { isPackaged: app.isPackaged, bundledPython: BUNDLED_PYTHON };
+const pathResolver = createPathResolver({ run });
+const resolvePath = () => pathResolver.startupPath(FAST_RUNTIME);
+const loginPath = () => pathResolver.loginPath();
 
 // The Windows build bundles Python; elsewhere use the system's python3 (3.8+).
 // -I ignores PYTHON* variables and user site-packages, so a PYTHONHOME or
@@ -72,7 +68,7 @@ const PY_FLAGS = ["-I", "-u", "-B", "-X", "utf8"];
 async function findPython(env) {
   const names = IS_WIN ? ["python.exe", "python3.exe"] : ["python3"];
   // The packaged app bundles Python (app/build/fetch-deps.js); a checkout uses PATH.
-  const candidates = [path.join(ROOT, "python", ...(IS_WIN ? ["python.exe"] : ["bin", "python3"]))];
+  const candidates = [BUNDLED_PYTHON];
   for (const dir of env.PATH.split(path.delimiter)) {
     // The WindowsApps "python.exe" is a stub that opens the Microsoft Store.
     if (!dir || (IS_WIN && /\\WindowsApps\\?$/i.test(dir))) continue;
@@ -123,14 +119,26 @@ function ping(target) {
 async function startServer() {
   // The version, the time zone and whether this is a built app go to ui/frame_telemetry.py,
   // which sends nothing from a source checkout.
-  const env = { ...process.env, PATH: await loginPath(), FRAME_CONTROL_APP: "1",
-                FRAME_CONTROL_VERSION: app.getVersion(), FRAME_CONTROL_LOG: LOG,
-                FRAME_CONTROL_TIMEZONE: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
-                ...(app.isPackaged ? { FRAME_CONTROL_PACKAGED: "1" } : {}),
-                ...(fs.existsSync(TOOLS) ? { FRAME_CONTROL_TOOLS: TOOLS } : {}) };
+  // A pending update_health report (app/update-health.js) goes along for the server to send once.
+  const report = health.pendingReport();
+  const buildEnv = (PATH) => ({
+    ...process.env, PATH, FRAME_CONTROL_APP: "1",
+    ...(report ? { FRAME_CONTROL_UPDATE_HEALTH: JSON.stringify(report) } : {}),
+    FRAME_CONTROL_VERSION: app.getVersion(), FRAME_CONTROL_LOG: LOG,
+    FRAME_CONTROL_TIMEZONE: Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+    ...(app.isPackaged ? { FRAME_CONTROL_PACKAGED: "1" } : {}),
+    ...(fs.existsSync(TOOLS) ? { FRAME_CONTROL_TOOLS: TOOLS } : {}),
+  });
+  let env = buildEnv(await resolvePath());
   python = await findPython(env);
+  let sshOk = python ? await hasSsh(env) : false;
+  if ((!python || !sshOk) && !IS_WIN && pathResolver.hasFastRuntime(FAST_RUNTIME)) {
+    env = buildEnv(await loginPath());
+    if (!python) python = await findPython(env);
+    if (python && !sshOk) sshOk = await hasSsh(env);
+  }
   if (!python) throw new Error(`Frame Control 需要 Python 3.8 或更高版本。 ${PYTHON_HELP}`);
-  if (!await hasSsh(env)) throw new Error(`Frame Control 需要 ssh 命令。 ${SSH_HELP}`);
+  if (!sshOk) throw new Error(`Frame Control 需要 ssh 命令。 ${SSH_HELP}`);
   const port = await freePort();
   fs.mkdirSync(LOG_DIR, { recursive: true });
   const log = fs.openSync(LOG, "a");
@@ -159,7 +167,7 @@ async function startServer() {
 
   const target = `http://127.0.0.1:${port}/`;
   for (let i = 0; i < 100; i++) {
-    if (exited !== null) throw new Error(`服务器已退出 (${exited}). See ${LOG}.`);
+    if (exited !== null) throw new Error(`服务器已退出 (${exited}）。请参阅 ${LOG}.`);
     if (await ping(target)) { url = target; serverStarted = Date.now(); return; }
     await new Promise((r) => setTimeout(r, 100));
   }
@@ -193,8 +201,10 @@ function errorPage(message, title = "Frame Control 无法启动") {
     <div style="max-width:560px;padding:32px;line-height:1.5"><h2>${esc(title)}</h2>
     <p>${esc(message)}</p>
     <p><button onclick="this.disabled = true; frameApp.restartServer()" style="font:inherit;padding:6px 16px;
-      border-radius:6px;border:1px solid #30363d;background:#21262d;color:inherit;cursor:pointer">重试</button></p>
-    <p style="color:#8b98a8">Frame → 重启服务器 效果相同。</p></div>`;
+      border-radius:6px;border:1px solid #30363d;background:#21262d;color:inherit;cursor:pointer">重试</button>
+    ${app.isPackaged ? `<button onclick="frameApp.update.rollback()" style="font:inherit;padding:6px 16px;margin-left:8px;
+      border-radius:6px;border:1px solid #30363d;background:transparent;color:inherit;cursor:pointer">回滚到较早版本…</button>` : ""}</p>
+    <p style="color:#8b98a8">Frame → 重启服务端与重试效果相同。</p></div>`;
   return "data:text/html;charset=utf-8," + encodeURIComponent(html);
 }
 
@@ -206,7 +216,7 @@ function serverDied(why) {
   url = null;
   if (!win) return;
   if (Date.now() - serverStarted > 60000) restartServer();
-  else win.loadURL(errorPage(`服务器意外停止了 (${why}). See ${LOG}.`, "Frame Control 已停止"));
+  else win.loadURL(errorPage(`服务器意外停止了 (${why}）。请参阅 ${LOG}.`, "Frame Control 已停止"));
 }
 
 // Restarts that overlap share one: two could each start a server, and the one
@@ -240,14 +250,14 @@ async function load() {
   const gen = ++loadGen;
   try {
     if (!url) await (starting ||= startServer().finally(() => { starting = null; }));
-    if (gen === loadGen && win) { await win.loadURL(url); firstRunCheck(); }
+    if (gen === loadGen && win) { await win.loadURL(url); pageLoaded(); firstRunCheck(); }
   } catch (e) {
     if (gen === loadGen && win) await win.loadURL(errorPage(e.message));
   }
 }
 
 // `ssh -G` prints the effective config. An alias nobody configured keeps its
-// own name as HostName; connect.sh always writes a HostName.
+// own name as HostName; setup always writes a HostName.
 async function aliasConfigured(env) {
   try {
     const { stdout } = await run("ssh", ["-G", FRAME], { encoding: "utf8", timeout: 5000, env });
@@ -257,22 +267,29 @@ async function aliasConfigured(env) {
   }
 }
 
+function openSetupWizard(opts = {}) {
+  const alias = opts.alias || activeAlias();
+  const reason = opts.reason || "menu";
+  if (win && !win.isDestroyed() && url && linkPage === win.webContents) {
+    if (reason !== "first-run") {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+    win.webContents.send("setup:open", { reason, alias });
+    return true;
+  }
+  if (reason !== "first-run") setUpConnection(alias);
+  return false;
+}
+
 let setupOffered = false;
 async function firstRunCheck() {
   if (setupOffered || !url) return;  // not on the error page, and once per launch
-  if (await aliasConfigured({ ...process.env, PATH: await loginPath() })) return;
+  if (await aliasConfigured({ ...process.env, PATH: await resolvePath() })) return;
   if (!win || setupOffered) return;
   setupOffered = true;
-  const { response } = await dialog.showMessageBox(win, {
-    type: "info",
-    message: "连接你的 Steam Frame",
-    detail: `还没有 ${FRAME} SSH 别名。在 Frame 上，打开 Steam 设置 → 系统 → `
-          + "开启开发者模式，然后进入 开发者 → 设置用户密码。接着运行初始化：它会找到 "
-          + "头显，创建一个密钥，并在终端窗口里询问一次该密码。",
-    buttons: ["设置连接…", "稍后"],
-    defaultId: 0, cancelId: 1,
-  });
-  if (response === 0) setUpConnection();
+  openSetupWizard({ reason: "first-run", alias: activeAlias() });
 }
 
 // IPC only from our own page in our own window.
@@ -298,11 +315,9 @@ ipcMain.handle("clipboard:write", (e, text) => {
 ipcMain.handle("preferences:read", (e) => fromUi(e) ? preferences.read() : {});
 ipcMain.handle("preferences:write", (e, key, value) => fromUi(e) ? preferences.write(key, value) : false);
 // A PNG or JPEG (a screenshot) onto the clipboard as an image.
-ipcMain.handle("clipboard:writeImage", (e, bytes) => {
+ipcMain.handle("clipboard:writeImage", async (e, bytes) => {
   if (!fromUi(e) || !(bytes instanceof Uint8Array)) return false;
-  const img = nativeImage.createFromBuffer(Buffer.from(bytes));
-  if (img.isEmpty()) throw new Error("不是图片");
-  clipboard.writeImage(img);
+  await writeImageToClipboard({ clipboard, ClipboardItem, nativeImage }, bytes);
   return true;
 });
 ipcMain.handle("connection:setup", (e) => { if (fromUi(e)) setUpConnection(); });
@@ -310,6 +325,21 @@ ipcMain.on("keys:capture", (e, on) => { if (fromUi(e)) win.webContents.setIgnore
 ipcMain.handle("update:get", (e) => fromUi(e) ? publicUpdate() : null);
 ipcMain.handle("update:check", (e) => fromUi(e) ? checkForUpdate({ manual: true }).then(publicUpdate) : null);
 ipcMain.handle("update:install", (e) => { if (fromUi(e)) installUpdate(); });
+// The Settings button, the bad-update banner, and the error page's Roll Back button.
+ipcMain.handle("update:rollback", (e) => {
+  const errorPageSender = win && e.sender === win.webContents && e.senderFrame && e.senderFrame.url.startsWith("data:");
+  if (fromUi(e) || errorPageSender) rollBack();
+});
+// Voice input (ui/voice-input.js) asks before it listens. macOS asks the user the first
+// time; Windows answers from its microphone privacy settings; Linux has no such check.
+ipcMain.handle("voice:mic-access", async (e) => {
+  if (!fromUi(e)) return false;
+  if (process.platform !== "darwin" && process.platform !== "win32") return true;
+  const status = systemPreferences.getMediaAccessStatus("microphone");
+  if (process.platform === "win32") return status !== "denied";  // the page reports anything else getUserMedia hits
+  if (status === "not-determined") return systemPreferences.askForMediaAccess("microphone");
+  return status === "granted";
+});
 
 // The OBS source is local to this computer. Closing the Python relay's control
 // pipe lets it stop SSH on every platform, including Windows where SIGTERM
@@ -318,15 +348,19 @@ const OBS_SCRIPT = path.join(SCRIPTS, "obs-headset-source.py");
 const { createObsSource } = require("./obs-source");
 const obsSource = createObsSource({
   spawn,
-  // Keep the button hidden until native Windows/Frame streaming is verified.
-  supported: !IS_WIN,
+  supported: true,
   prepare: async alias => {
     if (!fs.existsSync(OBS_SCRIPT)) throw new Error("OBS 辅助程序缺失；请重新安装 Frame Control。");
-    const env = { ...process.env, PATH: await loginPath() };
+    const env = { ...process.env, PATH: await resolvePath() };
     const executable = python || await findPython(env);
     if (!executable) throw new Error(PYTHON_HELP);
-    if (quitting || alias !== activeAlias()) throw new Error("所选头显已变化；请重试。");
-    return { executable, args: [...PY_FLAGS, OBS_SCRIPT], env };
+    const { status, data } = await getApi("/api/connection/route");
+    if (status !== 200) throw new Error(data.error || "无法确定头显的 SSH 路由。");
+    if (quitting || alias !== activeAlias() || data.alias !== alias) {
+      throw new Error("所选头显已变化；请重试。");
+    }
+    const sshOptions = Array.isArray(data.sshOptions) ? data.sshOptions : [];
+    return { executable, args: [...PY_FLAGS, OBS_SCRIPT], env, sshOptions };
   },
   onState: state => {
     if (win && !win.isDestroyed()) win.webContents.send("obs:state", state);
@@ -375,9 +409,10 @@ function openSsh() {
   req.on("timeout", () => req.destroy(new Error("服务器没有响应")));
   req.end(body);
 }
-function showDevices() {
-  if (win && url) win.webContents.executeJavaScript('location.hash = "devices"').catch(() => {});
+function showPage(hash) {
+  if (win && url) win.webContents.executeJavaScript(`location.hash = ${JSON.stringify(hash)}`).catch(() => {});
 }
+function showDevices() { showPage("devices"); }
 
 ipcMain.handle("comfort:notify", (e, message) => {
   if (!fromUi(e) || typeof message !== "string" || message.length > 500) throw new Error("通知无效");
@@ -397,6 +432,28 @@ ipcMain.handle("comfort:notify", (e, message) => {
 // ---- Sign in with Meta (app/meta-signin.js, docs/meta-library.md) ----
 // The token goes from the sign-in window's own session straight to the server's
 // connect path; the page asks for it and only hears the server's answer.
+function getApi(apiPath, timeout = 15000) {
+  return new Promise((resolve, reject) => {
+    if (!url) return reject(new Error("Frame Control 的服务器未运行。"));
+    const req = http.request(new URL(apiPath, url), {
+      method: "GET", timeout,
+      headers: { "X-Frame-UI": process.env.FRAME_UI_KEY || "1" },
+    }, (res) => {
+      let text = "";
+      res.setEncoding("utf8");
+      res.on("data", (c) => { text += c; });
+      res.on("end", () => {
+        let parsed = {};
+        try { parsed = JSON.parse(text); } catch {}
+        resolve({ status: res.statusCode, data: parsed });
+      });
+    });
+    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("服务器没有响应")));
+    req.end();
+  });
+}
+
 function postApi(apiPath, body) {
   return new Promise((resolve, reject) => {
     if (!url) return reject(new Error("Frame Control 的服务器未运行。"));
@@ -470,13 +527,31 @@ ipcMain.on("install-link:ready", (e) => {
 // Checked shortly after launch and every few hours; the page shows a banner and
 // the Update button calls installUpdate.
 const UPDATE_EVERY = 6 * 3600 * 1000;
-const update = { status: "idle", current: app.getVersion(), latest: null, error: null, progress: 0, how: null };
+const update = { status: "idle", current: app.getVersion(), latest: null, error: null, progress: 0, how: null,
+                 // Rolling back (rollBack): why it's offered (withdrawn, crash-loop, or null
+                 // for the Settings button), where to, and how it's going.
+                 rollback: { reason: null, to: null, status: "idle", target: null, error: null } };
 
 function publicUpdate() {
-  const r = update.latest;
+  const r = update.latest, rb = update.rollback;
   return { status: update.status, current: update.current, error: update.error, progress: update.progress,
            latest: r && { version: r.version, notes: r.notes, page: r.page },
-           canInstall: !!update.how && update.how.method !== "manual", why: update.how && update.how.why };
+           canInstall: !!update.how && update.how.method !== "manual", why: update.how && update.how.why,
+           rollback: { reason: rb.reason, status: rb.status, error: rb.error,
+                       // The version a rollback would most likely install, for the button's label.
+                       version: (rb.target && rb.target.version) || rb.to || health.previous(),
+                       available: app.isPackaged } };
+}
+
+function howToUpdate() {
+  return updater.updateMethod({ platform: process.platform, isPackaged: app.isPackaged,
+                                execPath: process.execPath, env: process.env,
+                                exists: fs.existsSync, writable: updater.writable });
+}
+
+function setRollback(fields) {
+  Object.assign(update.rollback, fields);
+  setUpdate({});
 }
 
 function setUpdate(fields) {
@@ -489,10 +564,13 @@ async function checkForUpdate({ manual = false } = {}) {
   setUpdate({ status: "checking", error: null });
   try {
     const latest = await updater.latestRelease();
-    const how = updater.updateMethod({ platform: process.platform, isPackaged: app.isPackaged,
-                                       execPath: process.execPath, env: process.env,
-                                       exists: fs.existsSync, writable: updater.writable });
-    if (updater.isNewer(latest.version, update.current)) {
+    const how = howToUpdate();
+    // A withdrawn release is never offered; one rolled back from waits for something newer,
+    // unless the user asks (Check for Updates…).
+    const offered = updater.isNewer(latest.version, update.current) && !latest.withdrawn
+      && (manual || !health.skipped().includes(latest.version));
+    await checkWithdrawn();
+    if (offered) {
       setUpdate({ status: "available", latest, how });
       if (manual) offerUpdateDialog();
     } else {
@@ -505,6 +583,94 @@ async function checkForUpdate({ manual = false } = {}) {
     setUpdate({ status: "check-failed", error: e.message, latest: null });
     if (manual) dialog.showMessageBox(win, { type: "warning", message: "无法检查更新", detail: e.message });
   }
+}
+
+// A dialog over the window when there is one (it may be hidden in the tray, or not made yet).
+const ask = (opts) => (win && win.isVisible() ? dialog.showMessageBox(win, opts) : dialog.showMessageBox(opts));
+
+// Whether this version has been withdrawn (scripts/withdraw-release.py): then the banner
+// offers the rollback. A failed check changes nothing.
+async function checkWithdrawn() {
+  if (!app.isPackaged) return;
+  try {
+    const w = await updater.withdrawal(update.current);
+    // A crash loop keeps its reason, but the withdrawal's rollback_to still picks the target.
+    if (w) setRollback({ to: w.rollbackTo, ...(update.rollback.reason === "crash-loop" ? {} : { reason: "withdrawn" }) });
+  } catch {}
+}
+
+// Installs an older published release (app/updater.js rollbackTarget): the one a withdrawal
+// names, else the version this copy updated from, else the newest older one. Asks first,
+// unless the user already chose it in the crash-loop dialog.
+async function rollBack({ confirmed = false } = {}) {
+  const rb = update.rollback;
+  if (["finding", "downloading", "ready"].includes(rb.status) || ["downloading", "ready"].includes(update.status)) return;
+  const how = howToUpdate();
+  setRollback({ status: "finding", error: null });
+  // The crash-loop dialog comes before the first update check: ask now whether this version
+  // was withdrawn, so its rollback_to is the target.
+  if (!rb.to) await checkWithdrawn();
+  let target;
+  try {
+    const name = updater.assetName(process.platform, process.arch, how.method);
+    target = await updater.rollbackTarget({ current: update.current, rollbackTo: rb.to, previous: health.previous(),
+                                            cached: (v) => name && rollbackCache.entry(v, name) });
+  } catch (e) {
+    setRollback({ status: "error", error: e.message });
+    ask({ type: "warning", message: "找不到可回滚的版本", detail: e.message });
+    return;
+  }
+  const manual = how.method === "manual";
+  if (!confirmed || manual) {
+    const { response } = await ask({
+      type: "question", message: `回滚到 Frame Control ${target.version}?`,
+      detail: `你当前是 ${update.current}. ` + (manual
+        ? `这份副本无法替换自身 (${how.why}），因此会打开发布页面：安装 ${target.version} 从那里。`
+        : `它会像更新一样校验、安装，然后应用重启。 ${update.current} 在有更新版本之前不会再提示。`),
+      buttons: [manual ? "打开发布页" : "回滚并重启", "取消"], defaultId: 0, cancelId: 1,
+    });
+    if (response !== 0) { setRollback({ status: "idle", target }); return; }
+  }
+  if (manual) { setRollback({ status: "idle", target }); shell.openExternal(target.page); return; }
+  setRollback({ status: "downloading", target });
+  setUpdate({ progress: 0 });
+  try {
+    const start = await updater.prepare(target, how, (done, total) => { if (total) setUpdate({ progress: done / total }); },
+                                        update.current, { rollback: true, cache: rollbackCache });
+    health.skip(update.current);
+    setRollback({ status: "ready" });
+    start();
+    quitting = true;
+    app.quit();
+  } catch (e) {
+    setRollback({ status: "error", error: e.message });
+    ask({ type: "warning", message: `无法回滚到 ${target.version}`,
+                                 detail: `${e.message}
+
+你也可以手动安装，来源： ${target.page}` });
+  }
+}
+
+// The page loaded: this start reached the UI. Five minutes later it has survived.
+let survivalTimer = null;
+function pageLoaded() {
+  health.uiReached();
+  if (!survivalTimer) survivalTimer = setTimeout(() => health.survived(), SURVIVE_MS);
+  if (survivalTimer.unref) survivalTimer.unref();
+}
+
+// Two bad starts in a row of this version: offer the rollback before the page has to work.
+async function offerCrashLoopRollback(badLaunches) {
+  setRollback({ reason: "crash-loop" });
+  const previous = health.previous();
+  const { response } = await ask({
+    type: "warning", message: `Frame Control ${update.current} 最近没能正常启动 ${badLaunches} times`,
+    detail: `回滚到较早版本${previous ? ` （你之前用的是 ${previous} before)` : ""}? `
+      + `下一步会显示具体版本， ${update.current} 在有更新版本之前不会再提示。`,
+    buttons: ["回滚…", "保留此版本"], defaultId: 0, cancelId: 1,
+  });
+  // The confirmation names the exact target: a withdrawal's rollback_to can differ from `previous`.
+  if (response === 0) rollBack();
 }
 
 async function offerUpdateDialog() {
@@ -520,12 +686,14 @@ async function offerUpdateDialog() {
 async function installUpdate() {
   // "error" here only ever means an install failed, so trying again is safe.
   if (update.status !== "available" && update.status !== "error") return;
+  // Never while a rollback is under way: both would replace the same install.
+  if (["finding", "downloading", "ready"].includes(update.rollback.status)) return;
   if (!update.latest || !updater.isNewer(update.latest.version, update.current)) return;
   if (!update.how || update.how.method === "manual") { shell.openExternal(update.latest.page); return; }
   setUpdate({ status: "downloading", progress: 0, error: null });
   try {
     const start = await updater.prepare(update.latest, update.how,
-      (done, total) => { if (total) setUpdate({ progress: done / total }); }, update.current);
+      (done, total) => { if (total) setUpdate({ progress: done / total }); }, update.current, { cache: rollbackCache });
     setUpdate({ status: "ready", progress: 1 });
     start();
     quitting = true;
@@ -605,16 +773,42 @@ function toggleLoginItem() {
 }
 
 function createWindow(showOnReady = !process.argv.includes("--hidden") || !tray) {
+  const initialBounds = clampWindowBounds(
+    preferences.readWindowBounds(),
+    screen.getAllDisplays(),
+    screen.getPrimaryDisplay(),
+  );
   win = new BrowserWindow({
-    width: 1400, height: 950, minWidth: 760, minHeight: 560,
+    ...initialBounds, minWidth: MIN_WINDOW_BOUNDS.width, minHeight: MIN_WINDOW_BOUNDS.height,
     title: "Frame Control", backgroundColor: BG, show: false,
     ...(IS_MAC ? { titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 26 } }
                : { icon: path.join(__dirname, "build", "icon.png") }),
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, backgroundThrottling: false,
                       preload: path.join(__dirname, "preload.js") },
   });
+  let boundsTimer = null;
+  let lastNormalBounds = null;
+  const captureBounds = () => {
+    if (!win || win.isDestroyed() || win.isMinimized()) return;
+    if (!win.isMaximized() && !win.isFullScreen()) lastNormalBounds = win.getBounds();
+    else if (!lastNormalBounds && typeof win.getNormalBounds === "function") lastNormalBounds = win.getNormalBounds();
+  };
+  const saveBounds = () => {
+    if (boundsTimer) { clearTimeout(boundsTimer); boundsTimer = null; }
+    captureBounds();
+    if (!lastNormalBounds) return;
+    try { preferences.writeWindowBounds(lastNormalBounds); } catch {}
+  };
+  const scheduleSaveBounds = () => {
+    captureBounds();
+    if (boundsTimer) clearTimeout(boundsTimer);
+    boundsTimer = setTimeout(saveBounds, 250);
+  };
+  win.on("resize", scheduleSaveBounds);
+  win.on("move", scheduleSaveBounds);
   win.once("ready-to-show", () => { if (showOnReady) win.show(); });
   win.on("close", (event) => {
+    saveBounds();
     if (!quitting && tray && loginItem.enabled()) { event.preventDefault(); win.hide(); }
   });
   if (CHROME_CSS) win.webContents.on("did-finish-load", () => win.webContents.insertCSS(CHROME_CSS));
@@ -632,7 +826,10 @@ function createWindow(showOnReady = !process.argv.includes("--hidden") || !tray)
   });
   // A reload or a new page must ask for links again before it gets any.
   win.webContents.on("did-start-loading", () => { linkPage = null; });
-  win.on("closed", () => { win = null; linkPage = null; });
+  win.on("closed", () => {
+    if (boundsTimer) { clearTimeout(boundsTimer); boundsTimer = null; }
+    win = null; linkPage = null;
+  });
   load();
 }
 
@@ -641,7 +838,7 @@ function createWindow(showOnReady = !process.argv.includes("--hidden") || !tray)
 // Developer Mode password there.
 async function runInTerminal(argv) {
   try {
-    const env = { ...process.env, PATH: await loginPath() };
+    const env = { ...process.env, PATH: await resolvePath() };
     const py = python || await findPython(env);
     if (!py) throw new Error(`需要 Python 3.8 或更高版本。 ${PYTHON_HELP}`);
     await run(py, [...PY_FLAGS, path.join(ROOT, "ui", "frame_host.py"), "terminal", "--", ...argv],
@@ -654,11 +851,9 @@ async function runInTerminal(argv) {
 // Set Up Connection for the headset in use (or another alias, from the Devices tab).
 async function setUpConnection(name = activeAlias()) {
   if (!ALIAS_RE.test(name)) return;
-  const alias = `FRAME_ALIAS=${name}`;
-  if (IS_MAC) return runInTerminal(["env", alias, "zsh", path.join(SCRIPTS, "connect.sh")]);
-  const py = python || await findPython({ ...process.env, PATH: await loginPath() });
+  const py = python || await findPython({ ...process.env, PATH: await resolvePath() });
   // --alias, since a new console on Windows (and some Linux terminals) doesn't get our environment.
-  runInTerminal([py || "python3", ...PY_FLAGS, path.join(ROOT, "ui", "frame_connect.py"), "--alias", name]);
+  return runInTerminal([py || "python3", ...PY_FLAGS, path.join(ROOT, "ui", "frame_connect.py"), "--alias", name]);
 }
 
 function buildMenu() {
@@ -673,7 +868,7 @@ function buildMenu() {
     {
       label: "Frame",
       submenu: [
-        { label: "设置连接…", click: () => setUpConnection() },
+        { label: "设置连接…", click: () => openSetupWizard({ reason: "menu", alias: activeAlias() }) },
         { label: "登录时启动", type: "checkbox", checked: loginItem.enabled(),
           enabled: app.isPackaged, click: toggleLoginItem },
         { label: IS_MAC ? "在终端中打开 SSH" : "在终端中打开 SSH", click: openSsh },
@@ -683,7 +878,7 @@ function buildMenu() {
           submenu: devices.map(d => ({ label: d.name, type: "radio", checked: d.active,
                                        click: () => { if (win) win.webContents.send("use-device", d.id); } })),
         }] : []),
-        { label: "设备…", accelerator: "CmdOrCtrl+5", click: showDevices },
+        { label: "设备…", accelerator: "CmdOrCtrl+Shift+D", click: showDevices },
         { type: "separator" },
         { label: "在浏览器中打开", click: () => url && shell.openExternal(url) },
         { label: "重启服务器", click: () => win ? restartServer() : createWindow() },
@@ -694,6 +889,11 @@ function buildMenu() {
     {
       label: "视图",
       submenu: [
+        { label: "应用", accelerator: "CmdOrCtrl+1", click: () => showPage("apps") },
+        { label: "游戏", accelerator: "CmdOrCtrl+2", click: () => showPage("games") },
+        { label: "工具", accelerator: "CmdOrCtrl+3", click: () => showPage("tools") },
+        { label: "设置", accelerator: "CmdOrCtrl+4", click: () => showPage("settings") },
+        { type: "separator" },
         { role: "reload" }, { role: "forceReload" }, { role: "toggleDevTools" },
         { type: "separator" },
         { role: "resetZoom" }, { role: "zoomIn" }, { role: "zoomOut" },
@@ -707,10 +907,11 @@ function buildMenu() {
         ...(IS_MAC ? [] : [{ label: "检查更新…", click: () => checkForUpdate({ manual: true }) }]),
         { label: "报告问题…", click: () => {
           if (win && url && linkPage === win.webContents) win.webContents.send("report:open");
-          else shell.openExternal("https://frame-control.pages.dev/feedback/");  // the page isn't up
+          else shell.openExternal("https://framecontrol.fun/feedback/");  // the page isn't up
         } },
         { label: "发行说明", click: () => shell.openExternal(updater.RELEASES) },
-        { label: "GitHub 上的项目", click: () => shell.openExternal("https://github.com/saphid/steam-frame") },
+        { label: "加入 Discord", click: () => shell.openExternal(DISCORD_URL) },
+        { label: "GitHub 上的项目", click: () => shell.openExternal("https://github.com/saphid/frame-control") },
       ],
     },
   ];
@@ -730,12 +931,15 @@ if (!app.requestSingleInstanceLock()) {
   });
   const firstLink = IS_MAC ? null : linkFromArgv(process.argv);
   if (firstLink) openInstallLink(firstLink);
+  // Only the copy holding the lock counts as a start.
+  const launch = health.launched();
   app.whenReady().then(() => {
     registerScheme();
     if (loginItem.enabled()) ensureTray();
     buildMenu();
     createWindow();
     scheduleUpdateChecks();
+    if (launch.crashLoop && app.isPackaged) offerCrashLoopRollback(launch.badLaunches);
   });
   app.on("activate", showWindow);
   app.on("window-all-closed", () => app.quit());
@@ -743,6 +947,7 @@ if (!app.requestSingleInstanceLock()) {
   let obsQuitReady = false;
   app.on("before-quit", (event) => {
     quitting = true;
+    health.quitCleanly();
     stopServer();
     if (!obsSource.child || obsQuitReady) { stopObs(); return; }
     event.preventDefault();

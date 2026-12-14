@@ -14,6 +14,8 @@ import threading
 import unittest
 from unittest import mock
 
+from android_fixture_shell import fixture_command
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'ui'))
 import server
 import frame_agent as agent
@@ -563,8 +565,8 @@ class FinalGetStartTests(unittest.TestCase):
 
 
 class UpdateTests(unittest.TestCase):
-    """Execute generated remote commands in a temporary home; only Steam is synthetic."""
-    def exercise(self, failure, repair_failure=None):
+    """Execute generated remote file operations in a temporary home with synthetic Steam."""
+    def exercise(self, failure, repair_failure=None, *, existing_art=False):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             d = root / 'Applications/Android/org.test.app'
@@ -573,6 +575,12 @@ class UpdateTests(unittest.TestCase):
                    'shortcut': 42, 'flatscreen': False, 'artwork': {}}
             files = {'app.apk': b'old APK', 'launch.sh': b'old launcher', 'instance.id': b'2800000001',
                      'meta.json': json.dumps(old).encode(), 'shortcut.id': b'42', 'user-save': b'precious data'}
+            if existing_art:
+                (d / 'artwork/custom').mkdir(parents=True)
+                files['artwork/icon.png'] = b'old icon'
+                files['artwork/custom/grid.jpg'] = b'custom grid'
+                files['artwork/source-banner.png'] = b'old banner'
+                (d / 'artwork/prior-note.txt').write_bytes(b'original note')
             for name, data in files.items():
                 (d / name).write_bytes(data)
             (d / 'launch.sh').chmod(0o755)
@@ -583,6 +591,7 @@ class UpdateTests(unittest.TestCase):
             apk.write_bytes(b'new APK')
             info = {'package': 'org.test.app', 'version': '2', 'label': 'New', 'vr': False}
             writes = []
+            copied_notes = []
             repairing = [False]
             repair_failure_pending = [False]
             cleanup_attempts = []
@@ -614,7 +623,7 @@ class UpdateTests(unittest.TestCase):
                     raise android.FrameError('metadata unavailable')
                 if isinstance(input, str):
                     input = input.encode()
-                p = subprocess.run(['sh', '-c', cmd], input=input, cwd=root,
+                p = subprocess.run(['sh', '-c', fixture_command(cmd)], input=input, cwd=root,
                                    env={**os.environ, 'HOME': str(root)}, capture_output=True)
                 if p.returncode:
                     raise android.FrameError(p.stderr.decode())
@@ -650,6 +659,18 @@ class UpdateTests(unittest.TestCase):
                     return {'artwork': {}, 'warnings': []}
                 # A partial library mutation is externally observable even when configure fails.
                 (root / 'steam-state').write_text('new library settings')
+                (d / 'artwork').mkdir(exist_ok=True)
+                if existing_art:
+                    (d / 'artwork/icon.png').write_bytes(b'new icon')
+                    (d / 'artwork/custom/grid.jpg').write_bytes(b'changed custom grid')
+                    (d / 'artwork/source-banner.png').write_bytes(b'new banner')
+                    (d / 'artwork/replacement').write_bytes(b'concurrent edit')
+                    (d / 'artwork/replacement').replace(d / 'artwork/prior-note.txt')
+                    snapshot = d / '.frame-update-backup/artwork/prior-note.txt'
+                    copied_notes.append(snapshot.exists())
+                    if failure == 'rollback':
+                        snapshot.write_bytes(b'legacy stale note')
+                (d / 'artwork/user-note.txt').write_bytes(b'other writer')
                 if failure in ('library', 'rollback', 'orphan'):
                     writes.append('library failed')
                     raise android.FrameError('Steam unavailable after partial configure')
@@ -662,6 +683,16 @@ class UpdateTests(unittest.TestCase):
                     mock.patch.object(android, 'apply_library', side_effect=library):
                 with self.assertRaises(android.FrameError) as error:
                     android._install(str(apk), info, info['package'], True, None, None)
+            expected_error = {
+                'library': 'Steam unavailable after partial configure',
+                'orphan': 'Steam unavailable after partial configure',
+                'rollback': 'Steam unavailable after partial configure',
+                'meta': 'metadata unavailable',
+                'meta-after': 'metadata response lost',
+                'cleanup': 'backup cleanup unavailable',
+            }[failure]
+            self.assertEqual(str(error.exception.__cause__), expected_error, str(error.exception))
+            self.assertEqual((root / 'steam-state').read_text(), 'new library settings')
             if failure != 'rollback':
                 for name, data in files.items():
                     self.assertEqual((d / name).read_bytes(), data, name)
@@ -671,11 +702,15 @@ class UpdateTests(unittest.TestCase):
                 self.assertFalse((d / 'app.apk.part').exists())
                 self.assertFalse((d / 'meta.json.tmp').exists())
             self.assertEqual((d / 'user-save').read_bytes(), b'precious data')
+            self.assertEqual((d / 'artwork/user-note.txt').read_bytes(), b'other writer')
+            if existing_art and failure != 'rollback':
+                self.assertEqual((d / 'artwork/prior-note.txt').read_bytes(), b'concurrent edit')
             self.assertEqual(save.read_bytes(), b'Android saved data')
             # Steam's API cannot guarantee a full rollback. Never hide that residual state.
             self.assertIn('repair', str(error.exception).lower())
             record = json.loads((d / 'update-recovery.json').read_text())
-            self.assertIn('error', record)
+            self.assertEqual(record['error'], expected_error)
+            self.assertTrue(record['library_may_have_changed'])
             self.assertIn('repair', record)
             if failure == 'rollback':
                 self.assertIn('restore connection lost', str(error.exception))
@@ -701,6 +736,7 @@ class UpdateTests(unittest.TestCase):
                     repair_failure_pending[0] = True
                     with self.assertRaises(android.FrameError):
                         android.refresh_art(info['package'], fill_only=True)
+                    self.assertFalse(repair_failure_pending[0], repair_failure)
                     # A later failure must retain either the ready snapshot or a
                     # durable terminal checkpoint, never an unconfirmed dead end.
                     if (d / 'update-recovery.json').exists():
@@ -723,8 +759,13 @@ class UpdateTests(unittest.TestCase):
             self.assertEqual(repaired['version'], '1')
             self.assertFalse(repaired['flatscreen'])
             self.assertEqual((root / 'steam-state').read_text(), 'old library settings')
-            for name in ('app.apk', 'launch.sh', 'instance.id', 'shortcut.id', 'user-save'):
-                self.assertEqual((d / name).read_bytes(), files[name], name)
+            for name, data in files.items():
+                if name != 'meta.json':
+                    self.assertEqual((d / name).read_bytes(), data, name)
+            self.assertEqual((d / 'artwork/user-note.txt').read_bytes(), b'other writer')
+            if existing_art:
+                self.assertEqual((d / 'artwork/prior-note.txt').read_bytes(), b'concurrent edit')
+                self.assertEqual(copied_notes, [False])
             self.assertFalse((d / 'update-recovery.json').exists())
             self.assertFalse((d / '.frame-update-backup').exists())
             self.assertFalse((d / 'lepton-show-flatscreen').exists())
@@ -733,6 +774,12 @@ class UpdateTests(unittest.TestCase):
 
     def test_late_library_failure_restores_executable_metadata_and_preserves_data(self):
         self.exercise('library')
+
+    def test_rollback_restores_existing_artwork_without_deleting_new_files(self):
+        self.exercise('library', existing_art=True)
+
+    def test_repair_of_legacy_snapshot_ignores_unmanaged_artwork(self):
+        self.exercise('rollback', existing_art=True)
 
     def test_meta_write_failure_restores_executable_metadata_and_preserves_data(self):
         self.exercise('meta')

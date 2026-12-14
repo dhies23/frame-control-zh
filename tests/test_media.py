@@ -9,6 +9,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -638,6 +639,69 @@ class Media(unittest.TestCase):
             with patch.object(Path, 'stat', flaky_stat):
                 files = remote.run({'action': 'list'})['files']
             self.assertEqual([f['name'] for f in files], ['ok.png'])
+
+    def test_media_copy_local_requires_desktop_validates_and_runs_cancellable_job(self):
+        with tempfile.TemporaryDirectory() as d:
+            film = Path(d) / 'vr_SBS.mp4'
+            film.write_bytes(b'fake-video-data')
+            bad_ext = Path(d) / 'notes.txt'
+            bad_ext.write_bytes(b'hello')
+
+            # Refused without desktop app env
+            with patch.dict(os.environ, {}, clear=False):
+                os.environ.pop('FRAME_CONTROL_APP', None)
+                with self.assertRaises(server.Failure) as exc:
+                    server.media({'action': 'copy-local', 'path': str(film)})
+                self.assertEqual(exc.exception.status, 403)
+
+            with patch.dict(os.environ, {'FRAME_CONTROL_APP': '1'}):
+                # Rejects relative path and unsupported media format before starting a job
+                with self.assertRaises(server.Failure) as rel_exc:
+                    server.media({'action': 'copy-local', 'path': 'vr_SBS.mp4'})
+                self.assertEqual(rel_exc.exception.status, 400)
+                with self.assertRaises(ValueError):
+                    server.media({'action': 'copy-local', 'path': str(bad_ext)})
+
+                # Starts a tracked cancellable job and delivers the media id in result
+                def fake_push(path, dest, *, report=None, cancel=None):
+                    self.assertEqual(path, film)
+                    self.assertTrue(dest.startswith('Videos/FrameControl/'))
+                    report('Copying vr_SBS.mp4', 50.0, bytes_sent=7, bytes_total=15)
+                    return f'Sent {path.name} to ~/{dest}'
+
+                with patch.object(server, 'ensure_master'), \
+                     patch.object(server, 'ssh', return_value='') as ssh, \
+                     patch.object(server, 'push_file', side_effect=fake_push):
+                    started = server.media({'action': 'copy-local', 'path': str(film)})
+                    self.assertIn('job', started)
+                    self.assertTrue(started['cancellable'])
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        snap = server.job_status(f"id={started['job']}")
+                        if snap['done']:
+                            break
+                        time.sleep(0.02)
+                self.assertTrue(snap['done'])
+                self.assertIsNone(snap['error'])
+                self.assertTrue(snap['result']['id'].endswith('/vr_SBS.mp4'))
+                self.assertTrue(any('mkdir -p ~/Videos/FrameControl/' in c.args[0] for c in ssh.call_args_list))
+
+                # Cancelling a media copy cleans up the remote token directory
+                def cancelling_push(path, dest, *, report=None, cancel=None):
+                    raise server.JobCancelled()
+
+                with patch.object(server, 'ensure_master'), \
+                     patch.object(server, 'ssh', return_value='') as ssh, \
+                     patch.object(server, 'push_file', side_effect=cancelling_push):
+                    started = server.media({'action': 'copy-local', 'path': str(film)})
+                    deadline = time.monotonic() + 5
+                    while time.monotonic() < deadline:
+                        snap = server.job_status(f"id={started['job']}")
+                        if snap['done']:
+                            break
+                        time.sleep(0.02)
+                self.assertTrue(snap['cancelled'])
+                self.assertTrue(any('rm -rf ~/Videos/FrameControl/' in c.args[0] for c in ssh.call_args_list))
 
 
 if __name__ == '__main__':

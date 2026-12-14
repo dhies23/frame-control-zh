@@ -2,7 +2,7 @@
 
 The Frame Control website, <https://framecontrol.fun>, on Cloudflare Pages.
 
-- `public/`: static pages. `/` is the landing page, `/feedback/` the feedback form, `/privacy/` the privacy note.
+- `public/`: static pages. `/` is the landing page, `/guides/` the Steam Frame guide hub and individual guides, `/feedback/` the feedback form, `/privacy/` the privacy note, plus `sitemap.xml` and `robots.txt`.
 - `functions/api/feedback.js`: `POST /api/feedback`, which turns the form into a GitHub issue labelled `feedback`.
 - `lib/feedback.js`: validation and issue formatting, tested by `test/feedback.test.mjs`.
 - `public/js/site.js`: settings, including the Ko-fi page name for the donate buttons, OS hints and opening-help deep links. OS hints lead to instructions, never directly to an architecture-specific installer.
@@ -34,8 +34,11 @@ User text has `@mentions` and `#123` references broken so nobody gets pinged.
 cd site
 node --test test/*.test.mjs
 npx wrangler pages dev --port 8788           # local; put GITHUB_TOKEN/GITHUB_REPO in .dev.vars to test issues
-npx wrangler pages deploy --branch main      # production
 ```
+
+Deploy with `scripts/deploy-site.sh` from the repo root: it deploys a preview,
+checks it, then deploys production and checks that too. See "Website" in
+`docs/releasing.md`.
 
 Point `GITHUB_REPO` in `.dev.vars` at a scratch repo when testing locally so test issues don't land on the real tracker.
 

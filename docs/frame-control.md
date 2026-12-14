@@ -53,11 +53,11 @@ counts them while they run.
   `~/Videos/SteamFrame`, and **Steam clips**: export clips and background
   recordings from Steam's game recording at any length, without re-encoding.
   See [recording.md](recording.md). Not tested on a headset yet.
-- **Backup & recovery** (Tools): copy game saves, settings and Android app data
-  to `~/Documents/Frame Control Backups/<time>/` with a checksummed manifest,
-  restore chosen parts after a factory reset, and **Return to Game Mode** when
-  the headset is stuck in Desktop Mode. Sign-in files and keys are never copied.
-  Not tested on a headset yet. See [backup-and-recovery.md](backup-and-recovery.md).
+- **Backup & recovery** (Tools): copy supported saves and settings to
+  `~/Documents/Frame Control Backups/<time>/`. Private Android app data is
+  optional. Backups are unencrypted and may contain sign-ins. Check the receipt
+  and verify archives before a reset. Restore selected parts afterwards, or
+  **Return to Game Mode** from Desktop Mode. See [backup-and-recovery.md](backup-and-recovery.md).
 - **Wireless Adapter doctor** (Windows, Tools → This PC): explicitly read local
   PnP instances, presence/link states and available channel/band readings;
   explain possible Wi-Fi Direct duplicates and 2.4 GHz audio overlap. No headset

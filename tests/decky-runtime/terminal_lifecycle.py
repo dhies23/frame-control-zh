@@ -112,6 +112,11 @@ def startup_events(log):
                         type(event.get('monotonicNs')) is int and isinstance(event.get('phase'), str)):
                     clean = dict(pid=event['pid'], monotonicNs=event['monotonicNs'],
                                  phase=event['phase'][:64])
+                    for key in ('ppid', 'startTicks', 'userTicks', 'systemTicks',
+                                'threadCount', 'clockTicksPerSecond'):
+                        value = event.get(key)
+                        if type(value) is int and value >= 0:
+                            clean[key] = value
                     if isinstance(event.get('errorType'), str):
                         clean['errorType'] = event['errorType'][:64]
                     report['events'].append(clean)
@@ -161,7 +166,7 @@ async def timed_call(client, method, args, timings):
     return result
 
 
-def probe(name, home, backend, processes, *, discovery_ns=None):
+def probe(name, home, backend, processes, *, discovery_ns=None, startup_timing=None):
     assert os.getuid() == 1100 and home == Path('/home/tester')
     assert not Path('/sys/class/net/eth0').exists()
     marker = home/'framey-terminal-marker'
@@ -220,12 +225,15 @@ def probe(name, home, backend, processes, *, discovery_ns=None):
     try:
         report = asyncio.run(exercise())
     except Exception as error:
-        print('FRAMEY_TERMINAL_RPC_FAILURE_JSON='+json.dumps(dict(
+        failure_payload = dict(
             discoveryMonotonicNs=discovery_ns, lastRequest=timings[-1] if timings else None,
             parentPid=backend.pid, parentAlive=backend.poll() is None,
             beforeFirstRpc=startup_before_first_rpc,
             processesAtFailure=startup_processes(backend.pid),
-            atFailure=startup_events(home/'runtime.log'))), flush=True, file=sys.stderr)
+            atFailure=startup_events(home/'runtime.log'))
+        if startup_timing is not None:
+            failure_payload['startupTiming'] = startup_timing
+        print('FRAMEY_TERMINAL_RPC_FAILURE_JSON='+json.dumps(failure_payload), flush=True, file=sys.stderr)
         if (isinstance(error, (TimeoutError, asyncio.TimeoutError)) and len(timings) == 1
                 and timings[0]['method'] == 'get_terminals' and not observed):
             try:
@@ -271,11 +279,14 @@ def probe(name, home, backend, processes, *, discovery_ns=None):
     assert rpc('loader/call_plugin_method',name,'get_config') == report['config']
     assert unrelated.poll() is None
     unrelated.terminate(); unrelated.wait(timeout=3)
+    initial_diagnostics = dict(discoveryMonotonicNs=discovery_ns,
+                               beforeFirstRpc=startup_before_first_rpc, requests=timings,
+                               afterReload=startup_events(home/'runtime.log'))
+    if startup_timing is not None:
+        initial_diagnostics['startupTiming'] = startup_timing
     report.update(calls=observed, transcript=transcript, privateInputOutput=True, resizeVerified=True,
                   explicitRemoveReaped=True, reloadReaped=True, unrelatedProcessPreserved=True,
                   configPersistedAcrossPluginReload=True, realFrameContacted=False,
                   browserVerified=False, physicalControllerVerified=False,
-                  initialRpcDiagnostics=dict(discoveryMonotonicNs=discovery_ns,
-                      beforeFirstRpc=startup_before_first_rpc, requests=timings,
-                      afterReload=startup_events(home/'runtime.log')))
+                  initialRpcDiagnostics=initial_diagnostics)
     return report

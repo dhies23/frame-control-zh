@@ -5,8 +5,11 @@ OBS opens udp://127.0.0.1:15099 with input format mpegts. Nothing is bound to
 the network: this process sends MPEG-TS packets to the computer's loopback.
 """
 import argparse
+import ipaddress
 import os
+import re
 import shlex
+import shutil
 import signal
 import socket
 import subprocess
@@ -20,6 +23,147 @@ DATAGRAM = PACKET * 7
 STARTUP_TIMEOUT = 20
 STREAM_STALL = 10
 CHILD_STOP_TIMEOUT = 5
+
+SSH_NAME_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$')
+SSH_KEY_ALIAS_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$')
+SSH_HOSTNAME_RE = re.compile(r'^[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}(?:%%[A-Za-z0-9._-]{1,32})?$')
+ALLOWED_SSH_OPTIONS = {
+    'hostname': 'HostName',
+    'userknownhostsfile': 'UserKnownHostsFile',
+    'hostkeyalias': 'HostKeyAlias',
+    'port': 'Port',
+    'user': 'User',
+    'stricthostkeychecking': 'StrictHostKeyChecking',
+    'hashknownhosts': 'HashKnownHosts',
+}
+FORBIDDEN_KNOWN_HOSTS = {'none', '/dev/null', 'nul', 'nul:', '//./nul'}
+BAD_PATH_CHARS = frozenset('%"\'`;|&$<>')
+
+
+def _has_control_or_space(value):
+    return any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in value)
+
+
+def validate_ssh_hostname(value):
+    if (not isinstance(value, str) or not SSH_HOSTNAME_RE.fullmatch(value)
+            or '..' in value or value.lower().endswith('.invalid')):
+        raise ValueError(f'Invalid SSH HostName: {value!r}')
+    base, sep, _zone = value.partition('%%')
+    if sep and ':' not in base:
+        raise ValueError(f'Invalid SSH HostName zone: {value!r}')
+    if ':' in base:
+        try:
+            ipaddress.ip_address(base)
+        except ValueError as exc:
+            raise ValueError(f'Invalid SSH IPv6 HostName: {value!r}') from exc
+    return value
+
+
+def validate_known_hosts_file(value):
+    if (not isinstance(value, str) or not 1 <= len(value) <= 512
+            or value.startswith('-') or _has_control_or_space(value)
+            or any(c in BAD_PATH_CHARS for c in value)):
+        raise ValueError(f'Invalid SSH UserKnownHostsFile: {value!r}')
+    parts = re.split(r'[/\\]', value)
+    if '..' in parts:
+        raise ValueError(f'Invalid SSH UserKnownHostsFile: {value!r}')
+    normalized = value.replace('\\', '/').lower()
+    if normalized in FORBIDDEN_KNOWN_HOSTS or normalized.endswith('/dev/null'):
+        raise ValueError(f'Unsafe SSH UserKnownHostsFile: {value!r}')
+    return value
+
+
+def validate_ssh_port(value):
+    if isinstance(value, bool):
+        raise ValueError('Invalid SSH Port')
+    if isinstance(value, str):
+        if not (value.isascii() and value.isdigit()):
+            raise ValueError(f'Invalid SSH Port: {value!r}')
+        port = int(value)
+    elif isinstance(value, int):
+        port = value
+    else:
+        raise ValueError(f'Invalid SSH Port: {value!r}')
+    if not 1 <= port <= 65535:
+        raise ValueError(f'SSH Port must be between 1 and 65535, got {port}')
+    return port
+
+
+def build_ssh_route_args(ssh_options=(), ssh_port=None):
+    """Validate and translate allowlisted SSH route options into ssh argv flags."""
+    route_args = []
+    seen = set()
+    port = None
+    for raw in ssh_options or ():
+        if not isinstance(raw, str) or '=' not in raw:
+            raise ValueError(f'Malformed SSH option: {raw!r}')
+        key, _, value = raw.partition('=')
+        if not key or _has_control_or_space(key):
+            raise ValueError(f'Invalid SSH option name: {key!r}')
+        canonical = ALLOWED_SSH_OPTIONS.get(key.lower())
+        if canonical is None:
+            raise ValueError(f'Unsupported SSH option: {key!r}')
+        if canonical in seen:
+            raise ValueError(f'Duplicate SSH option: {canonical}')
+        if canonical == 'HostName':
+            validate_ssh_hostname(value)
+            route_args.extend(['-o', f'HostName={value}'])
+        elif canonical == 'UserKnownHostsFile':
+            validate_known_hosts_file(value)
+            route_args.extend(['-o', f'UserKnownHostsFile={value}'])
+        elif canonical == 'HostKeyAlias':
+            if not SSH_KEY_ALIAS_RE.fullmatch(value):
+                raise ValueError(f'Invalid SSH HostKeyAlias: {value!r}')
+            route_args.extend(['-o', f'HostKeyAlias={value}'])
+        elif canonical == 'User':
+            if not SSH_NAME_RE.fullmatch(value):
+                raise ValueError(f'Invalid SSH User: {value!r}')
+            route_args.extend(['-o', f'User={value}'])
+        elif canonical == 'StrictHostKeyChecking':
+            if value not in ('yes', 'accept-new'):
+                raise ValueError(f'Unsupported StrictHostKeyChecking value: {value!r}')
+            route_args.extend(['-o', f'StrictHostKeyChecking={value}'])
+        elif canonical == 'HashKnownHosts':
+            if value not in ('no', 'yes'):
+                raise ValueError(f'Unsupported HashKnownHosts value: {value!r}')
+            route_args.extend(['-o', f'HashKnownHosts={value}'])
+        elif canonical == 'Port':
+            port = validate_ssh_port(value)
+        seen.add(canonical)
+    if ssh_port is not None:
+        if 'Port' in seen:
+            raise ValueError('Duplicate SSH option: Port')
+        port = validate_ssh_port(ssh_port)
+        seen.add('Port')
+    if port is not None:
+        route_args.extend(['-p', str(port)])
+    return route_args
+
+
+def resolve_ssh():
+    """Use ssh from PATH, falling back to Windows' built-in OpenSSH client."""
+    if sys.platform != 'win32':
+        return 'ssh'
+    try:
+        if shutil.which('ssh'):
+            return 'ssh'
+    except AttributeError:
+        pass  # mocked sys.platform='win32' on non-Windows Python 3.12 lacks _winapi
+    for root_var in ('SystemRoot', 'WINDIR'):
+        root = os.environ.get(root_var)
+        if root:
+            candidate = os.path.join(root, 'System32', 'OpenSSH', 'ssh.exe')
+            if os.path.isfile(candidate):
+                return candidate
+    return 'ssh'
+
+
+def build_ssh_command(frame, command, ssh_options=(), ssh_port=None):
+    route_args = build_ssh_route_args(ssh_options, ssh_port)
+    return [resolve_ssh(), '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
+            '-o', 'ControlMaster=no', '-o', 'ControlPath=none',
+            '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
+            *route_args, frame, 'bash', '-lc', shlex.quote(command)]
 
 
 def remote_command(height=720, fps=30, audio=True):
@@ -216,6 +360,9 @@ def main(argv=None):
     parser.add_argument('--height', type=int, choices=(720, 1080), default=720)
     parser.add_argument('--fps', type=int, choices=(30, 60), default=30)
     parser.add_argument('--no-audio', action='store_true', help='video only when the Frame audio monitor is unavailable')
+    parser.add_argument('--ssh-option', action='append', default=[], metavar='KEY=VALUE',
+                        help='verified SSH route option (allowlisted keys only)')
+    parser.add_argument('--ssh-port', type=int, default=None, help='verified SSH port for the Frame connection')
     parser.add_argument('--control-stdin', action='store_true', help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     if not 1024 <= args.port <= 65535:
@@ -224,9 +371,10 @@ def main(argv=None):
             or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in args.frame)):
         parser.error('frame must be one SSH host or alias')
     command = remote_command(args.height, args.fps, not args.no_audio)
-    ssh = ['ssh', '-T', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10',
-           '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=2',
-           args.frame, 'bash', '-lc', shlex.quote(command)]
+    try:
+        ssh = build_ssh_command(args.frame, command, args.ssh_option, args.ssh_port)
+    except ValueError as exc:
+        parser.error(str(exc))
     target = ('127.0.0.1', args.port)
     print(f'Sending Frame view to udp://127.0.0.1:{args.port} for OBS; press Ctrl+C to stop.', file=sys.stderr)
     # The signal handler must return normally, including when delivered inside

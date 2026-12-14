@@ -94,6 +94,22 @@ class Panels(unittest.TestCase):
                     with self.assertRaisesRegex(panels.PanelError, 'needs Chromium'):
                         panels.serve()
 
+            # Missing Chromium is a prerequisite to install, marked as such through both helper hops.
+            with patch.object(panels.Path, 'home', return_value=home_path), \
+                 patch.object(panels.Path, 'is_file', return_value=False), \
+                 patch.object(panels.subprocess, 'run', return_value=Mock(returncode=1)), \
+                 patch.object(sys, 'argv', ['frame_panels.py', '--serve']), \
+                 patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(panels.main(), 1)
+            said = json.loads(out.getvalue())
+            self.assertEqual(said['needs'], 'chromium')
+            self.assertIn('install Chromium (org.chromium.Chromium) from Linux apps', said['error'])
+            child = Mock(stdout=io.StringIO(out.getvalue()), poll=Mock(return_value=0))
+            with patch.object(panels.subprocess, 'Popen', return_value=child), \
+                 self.assertRaises(panels.MissingPrerequisite) as caught:
+                panels.open_switcher()
+            self.assertEqual(caught.exception.needs, 'chromium')
+
             fake_server = Mock(server_port=12345)
             with patch.object(panels.Path, 'home', return_value=home_path), \
                  patch.object(panels.Path, 'is_file', side_effect=lambda p: str(p) == '/usr/bin/chromium', autospec=True), \
@@ -172,3 +188,88 @@ class OpenSwitcherHardening(unittest.TestCase):
                 panels.open_switcher(timeout=0.05)
         fake_proc.terminate.assert_called_once()
         fake_proc.stdout.close.assert_called()
+
+
+class ServerPanelErrors(unittest.TestCase):
+    """POST /api/panels open on a headset without Chromium: an instruction (409), not an error report."""
+
+    def setUp(self):
+        import server
+        self.server = server
+
+    def test_missing_chromium_is_409_and_other_helper_errors_stay_502(self):
+        s = self.server
+        needs = json.dumps({'error': 'The headset switcher needs Chromium on the headset.', 'needs': 'chromium'})
+        with patch.object(s, 'ssh', return_value=needs), self.assertRaises(s.Failure) as caught:
+            s.panels_action({'action': 'open'})
+        self.assertEqual(caught.exception.status, 409)
+        for reply in (json.dumps({'error': 'The headset switcher could not start.'}),
+                      json.dumps({'error': 'x', 'needs': 'something-else'})):
+            with self.subTest(reply=reply), patch.object(s, 'ssh', return_value=reply), \
+                    self.assertRaises(s.Failure) as caught:
+                s.panels_action({'action': 'open'})
+            self.assertEqual(caught.exception.status, 502)
+
+    def post_open(self, ssh_argv):
+        s = self.server
+        body = b'{"action": "open"}'
+        handler = s.Handler.__new__(s.Handler)
+        handler.path, handler.rfile = '/api/panels', io.BytesIO(body)
+        handler.headers = {'Content-Length': str(len(body)), 'Content-Type': 'application/json'}
+        sent = []
+        with patch.object(s, 'SSH', ssh_argv), patch.object(s, 'ensure_master', lambda: None), \
+                patch.object(s.Handler, 'local_request', return_value=True), \
+                patch.object(s.frame_telemetry, 'diagnostic') as diagnostic, \
+                patch.object(s.Handler, 'send_error_json', lambda self, msg, status, *a: sent.append((status, msg))), \
+                patch.object(s.Handler, 'send_json', lambda self, data, *a: sent.append((200, data))):
+            handler.do_POST()
+        return sent[0], diagnostic.called
+
+    @unittest.skipIf(sys.platform == 'win32', 'the helper runs on the Frame (Linux)')
+    def test_missing_chromium_through_real_ssh_is_409_plain_text_and_not_reported(self):
+        if Path('/usr/bin/chromium').is_file() or shutil.which('flatpak'):
+            self.skipTest('this machine could start a real Chromium')
+        # The helper prints its JSON and exits 1, so ssh() raises before panels_action parses it: run
+        # the real remote command (ssh replaced by a stand-in that runs it in a HOME with no Chromium).
+        with tempfile.TemporaryDirectory() as home:
+            fake = Path(home) / 'fake-ssh'
+            fake.write_text('#!/bin/bash\n# argv: <host> <remote command>; stdin is the helper\n'
+                            f'export HOME={home} PATH=/nonexistent:$PATH\nexec bash -c "$2"\n')
+            fake.chmod(0o755)
+            (status, message), reported = self.post_open([str(fake)])
+        self.assertEqual(status, 409, message)
+        self.assertTrue(message.startswith('The headset switcher needs Chromium on the headset'), message)
+        self.assertFalse(reported)
+
+    def test_ssh_failures_and_other_helper_errors_stay_502(self):
+        fake_ssh = ('import sys; sys.stdin.buffer.read(); sys.stdout.write(sys.argv[1]); '
+                    'sys.stderr.write(sys.argv[2]); sys.exit(int(sys.argv[3]))')
+        error = 'The headset switcher could not start.'
+        reply = json.dumps({'error': error})
+        for stdout, stderr, code, words in (
+                ('', 'ssh: connect to host frame port 22: Connection timed out', 255, 'Connection timed out'),
+                (reply, '', 1, error),
+                (reply, 'client_loop: send disconnect: Broken pipe', 255, 'client_loop: send disconnect')):
+            with self.subTest(stderr=stderr, code=code):
+                (status, message), _ = self.post_open([sys.executable, '-c', fake_ssh, stdout, stderr, str(code)])
+                self.assertIn(status, (502, 503), message)
+                self.assertIn(words, message)
+                self.assertNotIn('{"error"', message)
+
+    def test_missing_chromium_is_not_sent_as_a_diagnostic(self):
+        s = self.server
+        needs = json.dumps({'error': 'The headset switcher needs Chromium on the headset.', 'needs': 'chromium'})
+        body = b'{"action": "open"}'
+        handler = s.Handler.__new__(s.Handler)
+        handler.path, handler.rfile = '/api/panels', io.BytesIO(body)
+        handler.headers = {'Content-Length': str(len(body)), 'Content-Type': 'application/json'}
+        sent = []
+        with patch.object(s, 'ssh', return_value=needs), \
+                patch.object(s.Handler, 'local_request', return_value=True), \
+                patch.object(s.frame_telemetry, 'diagnostic') as diagnostic, \
+                patch.object(s.Handler, 'send_error_json', lambda self, msg, status, *a: sent.append((status, msg))), \
+                patch.object(s.Handler, 'send_json', lambda self, data, *a: sent.append((200, data))):
+            handler.do_POST()
+        diagnostic.assert_not_called()
+        self.assertEqual(sent[0][0], 409)
+        self.assertIn('needs Chromium', sent[0][1])

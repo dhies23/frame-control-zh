@@ -5,8 +5,23 @@ import zlib
 
 SLOTS = {'grid': (600, 900), 'wide': (920, 430), 'hero': (3840, 1240),
          'logo': (1280, 480), 'icon': (256, 256)}
+SLOT_ORDER = ('grid', 'wide', 'hero', 'logo', 'icon')
+SLOT_INFO = {
+    'grid': {'slot': 'grid', 'label': 'Vertical cover (Grid)', 'width': 600, 'height': 900,
+             'aspect': '2:3', 'description': 'Library grid tile'},
+    'wide': {'slot': 'wide', 'label': 'Wide capsule', 'width': 920, 'height': 430,
+             'aspect': '92:43', 'description': 'Recent games & header banner'},
+    'hero': {'slot': 'hero', 'label': 'Hero background', 'width': 3840, 'height': 1240,
+             'aspect': '96:31', 'description': 'Game details backdrop'},
+    'logo': {'slot': 'logo', 'label': 'Logo', 'width': 1280, 'height': 480,
+             'aspect': '8:3', 'description': 'Transparent title overlay'},
+    'icon': {'slot': 'icon', 'label': 'Icon', 'width': 256, 'height': 256,
+             'aspect': '1:1', 'description': 'Small list & shortcut icon'},
+}
 MAX_IMAGE = 12 * 1024 * 1024
 MAX_PIXELS = 4096 * 4096  # a 4K screenshot; Chromium decodes it on the Frame
+MAX_SIDE = 8192
+MAX_GIF_SIDE = 4096
 PNG = b'\x89PNG\r\n\x1a\n'
 
 
@@ -81,6 +96,80 @@ def gif_frame(data):
             raise ValueError('invalid GIF block')
 
 
+def jpeg_size(data):
+    """SOF dimensions of a JPEG without an image library; raises ValueError if invalid or out of bounds."""
+    if not isinstance(data, bytes) or not data.startswith(b'\xff\xd8'):
+        raise ValueError('invalid JPEG header')
+    pos = 2
+    while pos + 2 <= len(data) and data[pos] == 255:
+        while pos < len(data) and data[pos] == 255:
+            pos += 1
+        if pos >= len(data):
+            break
+        marker = data[pos]
+        pos += 1
+        if marker in (0x00, 0xd8, 0xd9, 0xda):
+            break
+        if marker == 0x01 or 0xd0 <= marker <= 0xd7:
+            continue
+        if pos + 2 > len(data):
+            break
+        size = struct.unpack_from('>H', data, pos)[0]
+        if size < 2 or pos + size > len(data):
+            break
+        if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc) and size >= 8:
+            h, w = struct.unpack_from('>HH', data, pos + 3)
+            if not w or not h or w * h > MAX_PIXELS or max(w, h) > MAX_SIDE:
+                raise ValueError('JPEG dimensions exceed limits')
+            return w, h
+        pos += size
+    raise ValueError('invalid JPEG header')
+
+
+def validate_slot(slot):
+    if not isinstance(slot, str) or slot not in SLOTS:
+        raise ValueError(f'Unknown artwork slot {slot!r}; choose one of {", ".join(SLOT_ORDER)}')
+    return slot
+
+
+def validate_custom_image(data):
+    """Strictly validate user-uploaded custom artwork bytes.
+
+    Returns (ext, width, height, normalized_bytes) or raises ValueError with an actionable message."""
+    if not isinstance(data, (bytes, bytearray)) or not data:
+        raise ValueError('Image file is empty. Upload a PNG, JPEG, or GIF image.')
+    data = bytes(data)
+    if len(data) > MAX_IMAGE:
+        mib = len(data) / (1024 * 1024)
+        raise ValueError(f'Image is too large ({mib:.1f} MiB). Maximum file size is {MAX_IMAGE // (1024 * 1024)} MiB.')
+    if data.startswith(PNG):
+        try:
+            w, h = png_size(data)
+        except ValueError as e:
+            if 'dimensions' in str(e):
+                raise ValueError(f'PNG dimensions exceed limits (max {MAX_SIDE}px per side and 4096×4096 total pixels).') from e
+            raise ValueError(f'Invalid PNG image: {e}.') from e
+        return 'png', w, h, data
+    if data[:6] in (b'GIF87a', b'GIF89a'):
+        try:
+            normalized = gif_frame(data)
+        except ValueError as e:
+            if 'dimensions' in str(e):
+                raise ValueError(f'GIF dimensions exceed limits (max {MAX_GIF_SIDE}px per side and 4096×4096 total pixels).') from e
+            raise ValueError(f'Invalid GIF image: {e}.') from e
+        sw, sh = struct.unpack_from('<HH', normalized, 6)
+        return 'gif', sw, sh, normalized
+    if data.startswith(b'\xff\xd8'):
+        try:
+            w, h = jpeg_size(data)
+        except ValueError as e:
+            if 'dimensions' in str(e):
+                raise ValueError(f'JPEG dimensions exceed limits (max {MAX_SIDE}px per side and 4096×4096 total pixels).') from e
+            raise ValueError('Invalid or corrupted JPEG image.') from e
+        return 'jpg', w, h, data
+    raise ValueError('Unsupported image format. Upload a PNG, JPEG, or GIF image (max 12 MiB).')
+
+
 def image_type(data):
     if not isinstance(data, bytes) or len(data) > MAX_IMAGE:
         raise ValueError('artwork must be image bytes or an HTTP(S) URL, at most 12 MiB')
@@ -91,30 +180,11 @@ def image_type(data):
         gif_frame(data)
         return 'gif'
     if data.startswith(b'\xff\xd8'):
-        # Check JPEG SOF dimensions without depending on an image library; trailing padding is fine.
-        pos = 2
-        while pos + 2 <= len(data) and data[pos] == 255:
-            while pos < len(data) and data[pos] == 255:
-                pos += 1
-            if pos >= len(data):
-                break
-            marker = data[pos]
-            pos += 1
-            if marker in (0x00, 0xd8, 0xd9, 0xda):
-                break
-            if marker == 0x01 or 0xd0 <= marker <= 0xd7:
-                continue
-            if pos + 2 > len(data):
-                break
-            size = struct.unpack_from('>H', data, pos)[0]
-            if size < 2 or pos + size > len(data):
-                break
-            if 0xc0 <= marker <= 0xcf and marker not in (0xc4, 0xc8, 0xcc) and size >= 8:
-                h, w = struct.unpack_from('>HH', data, pos + 3)
-                if w and h and w * h <= MAX_PIXELS and max(w, h) <= 8192:
-                    return 'jpg'
-                break
-            pos += size
+        try:
+            jpeg_size(data)
+            return 'jpg'
+        except ValueError:
+            pass
     raise ValueError('artwork must be a supported PNG, JPEG or GIF')
 
 
@@ -127,15 +197,19 @@ def fetch(value, deadline=None):
     return kind, gif_frame(value) if kind == 'gif' else value
 
 
-def prepare(label, icon_png=None, artwork=None, budget=90):
+def prepare(label, icon_png=None, artwork=None, budget=90, custom=None, use_provider=True):
     """Gather inputs; the Frame's Chromium canvas renders every final slot.
 
-    Every source is optional: any failure falls back to generated art, within budget seconds overall."""
+    Every source is optional: any failure falls back to generated art, within budget seconds overall.
+    Slots supplied in `custom` are user-uploaded overrides: source art and SteamGridDB never replace them."""
     import frame_steamgriddb
     artwork = {} if artwork is None else artwork
     allowed = set(SLOTS) | {'banner', 'feature_graphic', 'screenshots', 'screenshot'}
     if not isinstance(artwork, dict) or set(artwork) - allowed:
         raise ValueError('unknown artwork slot')
+    custom = {} if custom is None else custom
+    if not isinstance(custom, dict) or set(custom) - set(SLOTS):
+        raise ValueError('unknown custom artwork slot')
     deadline = time.monotonic() + budget
     supplied, warnings = {}, []
 
@@ -144,7 +218,20 @@ def prepare(label, icon_png=None, artwork=None, budget=90):
             return fetch(value, deadline)
         except Exception:  # an optional source never blocks the install; generated art covers it
             return None
+
+    custom_images = {}
+    for slot, value in custom.items():
+        if value is None:
+            continue
+        image = get(value)
+        if image:
+            custom_images[slot] = image
+        else:
+            warnings.append('Custom ' + slot + ' unavailable; using fallback art')
+
     for slot, value in artwork.items():
+        if slot in custom_images:
+            continue
         values = value if slot == 'screenshots' and isinstance(value, (list, tuple)) else [value]
         for candidate in values[:4]:
             image = get(candidate)
@@ -153,24 +240,26 @@ def prepare(label, icon_png=None, artwork=None, budget=90):
                 break
         else:
             warnings.append('Source ' + slot + ' unavailable; using fallback art')
-    if 'icon' not in supplied and icon_png:
+    if 'icon' not in supplied and 'icon' not in custom_images and icon_png:
         image = get(icon_png)
         if image:
             supplied['icon'] = image
-    try:
-        provider, provider_warnings = frame_steamgriddb.lookup(label, deadline)
-    except Exception:
-        provider, provider_warnings = {}, ['SteamGridDB unavailable; using source or generated art']
-    if not isinstance(provider, dict):
-        provider = {}
-    if isinstance(provider_warnings, (list, tuple)):
-        warnings.extend(str(w) for w in provider_warnings)
-    for slot, value in provider.items():
-        if slot not in SLOTS:
-            continue
-        image = get(value)
-        if image:
-            supplied[slot] = image
-        else:
-            warnings.append('SteamGridDB ' + slot + ' download failed; using fallback art')
+    if use_provider and (set(SLOTS) - set(custom_images)):
+        try:
+            provider, provider_warnings = frame_steamgriddb.lookup(label, deadline)
+        except Exception:
+            provider, provider_warnings = {}, ['SteamGridDB unavailable; using source or generated art']
+        if not isinstance(provider, dict):
+            provider = {}
+        if isinstance(provider_warnings, (list, tuple)):
+            warnings.extend(str(w) for w in provider_warnings)
+        for slot, value in provider.items():
+            if slot not in SLOTS or slot in custom_images:
+                continue
+            image = get(value)
+            if image:
+                supplied[slot] = image
+            else:
+                warnings.append('SteamGridDB ' + slot + ' download failed; using fallback art')
+    supplied.update(custom_images)
     return supplied, warnings

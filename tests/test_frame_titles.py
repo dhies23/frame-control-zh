@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'ui'))
@@ -386,6 +387,122 @@ class Zips(unittest.TestCase):
                 frame_titles.extract_zip(p, tempfile.mkdtemp(dir=self.dir))
 
 
+@unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('rsync'), 'Linux rsync receiver')
+class TitleTransfer(unittest.TestCase):
+    def test_losing_first_install_keeps_winners_files_and_metadata(self):
+        for placeholder in (False, True):
+            for failure in ('publication', 'registration'):
+                with self.subTest(placeholder=placeholder, failure=failure):
+                    self.check_failed_install(placeholder, failure)
+
+    def test_interrupted_first_copy_leaves_no_empty_title(self):
+        self.check_failed_install(False, 'copy')
+
+    def check_failed_install(self, placeholder, failure):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            source = home / 'Game'
+            source.mkdir()
+            (source / 'game.exe').write_bytes(pe(0x8664))
+            live = home / 'devkit-game' / 'Game'
+            metadata = live.parent / 'Game-framecontrol.json'
+            if placeholder:
+                live.mkdir(parents=True)
+
+            def install_winner():
+                (live / 'game.exe').write_bytes(b'winner')
+                (live / 'player.sav').write_bytes(b'personal save')
+                metadata.write_bytes(b'winner metadata')
+
+            def remote(command, input=None, timeout=120):
+                if 'prepare-upload' in command:
+                    live.mkdir(parents=True, exist_ok=True)
+                    return json.dumps({'directory': str(live)})
+                if 'steam-client-create-shortcut' in command:
+                    self.assertEqual(failure, 'registration')
+                    live.rename(home / 'superseded')
+                    live.mkdir()
+                    install_winner()
+                    raise FrameError('registration failed')
+                result = subprocess.run(['sh', '-ec', command], cwd=home, input=input, text=True,
+                                        capture_output=True, timeout=timeout)
+                if result.returncode:
+                    raise FrameError(result.stderr)
+                return result.stdout
+
+            def competing_copy(src, dest, **kwargs):
+                if failure == 'copy':
+                    raise FrameError('transfer interrupted')
+                if failure == 'publication':
+                    install_winner()
+                shutil.copytree(src, dest)
+
+            with mock.patch.object(frame_titles, 'ssh', remote), mock.patch.object(frame_titles, 'ensure_utils'), \
+                    mock.patch.object(frame_titles, '_copy_tree', competing_copy), \
+                    mock.patch.object(frame_titles.frame_android, 'shortcut_tool', return_value='[]'), \
+                    mock.patch.object(frame_titles.frame_android.frame_artwork, 'prepare', return_value=({}, [])):
+                with self.assertRaises(FrameError):
+                    frame_titles.install(source)
+            if failure == 'copy':
+                self.assertEqual(list(live.parent.iterdir()), [])
+                return
+            self.assertEqual(set(live.parent.iterdir()), {live, metadata})
+            self.assertEqual((live / 'game.exe').read_bytes(), b'winner')
+            self.assertEqual((live / 'player.sav').read_bytes(), b'personal save')
+            self.assertEqual(metadata.read_bytes(), b'winner metadata')
+
+    def test_failed_reinstall_preserves_playable_build_and_save_until_retry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            source = home / 'Game'
+            source.mkdir()
+            (source / 'game.exe').write_bytes(pe(0x8664))
+            (source / 'world.pak').write_bytes(b'x' * 65536)
+            live = home / 'devkit-game' / 'Game'
+            live.mkdir(parents=True)
+            (live / 'game.exe').write_bytes(b'old launcher')
+            (live / 'player.sav').write_bytes(b'personal save')
+            for folder, data in ((live, b'old'), (source, b'new')):
+                (folder / 'level.dat').write_bytes(data)
+                os.utime(folder / 'level.dat', (1234567890, 1234567890))
+            progress = []
+
+            def remote(command, input=None, timeout=120):
+                if 'prepare-upload' in command:
+                    return json.dumps({'directory': str(live)})
+                if 'steam-client-create-shortcut' in command:
+                    return '{"success":"registered"}'
+                return subprocess.run(['sh', '-ec', command], cwd=home, input=input, text=True,
+                                      capture_output=True, check=True, timeout=timeout).stdout
+
+            def copy(command, **kwargs):
+                self.assertEqual(command[0], 'rsync')
+                command[command.index('-e') + 1] = f'''sh -c 'shift; {limit} exec "$@"' sh'''
+                return subprocess.run(command, cwd=home, **kwargs)
+
+            with mock.patch.object(frame_titles, 'ssh', remote), mock.patch.object(frame_titles, 'ensure_utils'), \
+                    mock.patch.object(frame_titles.frame_host, 'run_ssh', copy), \
+                    mock.patch.object(frame_titles.frame_android.frame_artwork, 'prepare', return_value=({}, [])), \
+                    mock.patch.object(frame_titles.frame_android, 'shortcut_tool',
+                                      return_value='[{"appid":7,"devkit_gameid":"Game"}]'), \
+                    mock.patch.object(frame_titles.frame_android, 'apply_library', return_value={}):
+                limit = 'ulimit -f 16;'
+                with self.assertRaisesRegex(FrameError, 'copying Game .* failed'):
+                    frame_titles.install(source, progress=lambda stage, fraction: progress.append(fraction))
+                self.assertLess(max(progress), 1)
+                self.assertEqual({path.name: path.read_bytes() for path in live.iterdir()},
+                                 {'game.exe': b'old launcher', 'player.sav': b'personal save', 'level.dat': b'old'})
+                self.assertEqual(list(live.parent.iterdir()), [live])
+
+                limit = ''
+                result = frame_titles.install(source, progress=lambda stage, fraction: progress.append(fraction))
+                self.assertEqual(result['id'], 'Game')
+                self.assertEqual(progress[-1], 1)
+                self.assertEqual({path.name: path.read_bytes() for path in live.iterdir()},
+                                 {path.name: path.read_bytes() for path in source.iterdir()})
+                self.assertEqual(set(live.parent.iterdir()), {live, live.parent / 'Game-framecontrol.json'})
+
+
 class Names(unittest.TestCase):
     def test_title_id(self):
         self.assertEqual(frame_titles.title_id('Hollow Knight: Silksong!'), 'Hollow_Knight_Silksong')
@@ -539,10 +656,11 @@ class Parms(unittest.TestCase):
         with mock.patch.object(frame_titles.frame_android, 'shortcut_tool',
                                return_value=json.dumps(['bad', {'appid': 7, 'devkit_gameid': 'Game'}])):
             self.assertEqual(frame_titles._library_shortcut('Game', '/home/steamos/devkit-game/Game'), 7)
-        with mock.patch.object(frame_titles.frame_android, 'shortcut_tool',
-                               return_value=json.dumps([{'appid': True, 'devkit_gameid': 'Game'}])):
-            with self.assertRaisesRegex(FrameError, 'invalid Steam shortcut'):
-                frame_titles._library_shortcut('Game', '/home/steamos/devkit-game/Game')
+        for appid in (True, 7.5, None, 0, -1, 2**32):
+            payload = json.dumps([{'appid': appid, 'devkit_gameid': 'Game'}])
+            with self.subTest(appid=appid), mock.patch.object(frame_titles.frame_android, 'shortcut_tool', return_value=payload):
+                with self.assertRaisesRegex(FrameError, 'invalid Steam shortcut'):
+                    frame_titles._library_shortcut('Game', '/home/steamos/devkit-game/Game')
 
     def test_list_titles_handles_non_dict_rows_and_corrupt_metadata(self):
         payload = json.dumps([

@@ -1,38 +1,62 @@
 // Control on the live view (tap, drag, hold, scroll, type), run in node against the real
-// functions from ui/index.html with a fake canvas and a fake server.
-import { readFileSync } from "fs";
-const src = readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8");
-const grab = name => {
-  const one = src.match(new RegExp(`\\n((?:async )?function ${name}\\(.*\\}\\n)`));  // one-line function
-  if (one) return one[1];
-  const m = src.match(new RegExp(`(?:\\nconst ${name} = [^\\n]*\\n)|((?:async )?function ${name}\\([\\s\\S]*?\\n}\\n)`));
-  if (!m) throw new Error("not found: " + name);
-  return m[0];
-};
-const NAMES = ["panelKey", "ctrlAimedAt", "ctrlSameTarget", "isMoveEvent", "isRelease", "ctrlKeepable", "TAP_MOVE", "ctrlAim", "ctrlKeyEvent", "ctrlTouchCancel", "ctrlSend", "ctrlFlush", "ctrlMoveTo", "ctrlMoveBy", "ctrlSchedule",
-  "ctrlFlushMoves", "ctrlButton", "ctrlClick", "ctrlRelease", "ctrlFraction", "ctrlTouchDown", "centroid",
-  "ctrlTouchMove", "ctrlTouchUp", "ctrlTap", "ctrlText"];
-const code = NAMES.map(grab).join("");
+// modules ui/input-pad.js and ui/capture-ui.js with a fake canvas and a fake server.
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
+const InputPad = require("../../ui/input-pad.js");
+const CaptureUI = require("../../ui/capture-ui.js");
 const fail = msg => { console.log("FAIL " + msg); process.exit(1); };
 const tick = (ms = 0) => new Promise(r => setTimeout(r, ms));
 
 function page({ mode = "abs", rect = { left: 0, top: 0, width: 640, height: 360 }, api } = {}) {
   const target = { panel: { window: 42, display: ":1" } };
-  const ctrl = { on: true, queue: [], sending: false, state: "ready", message: "", move: null, rel: [0, 0], raf: 0,
-                 held: new Set(), keys: new Set(), pointers: new Map(), g: null, retry: null };
   const sent = [];
-  const canvas = { width: 1280, height: 720, getBoundingClientRect: () => rect };
-  const env = {
-    devGen: 0, ctrl, $: () => canvas, ctrlMode: () => mode, ctrlShow: () => {}, toast: () => {},
-    ctrlTarget: () => (mode !== "abs" ? { ok: true } : target.panel ? { ok: true, panel: target.panel } : { why: "gone" }),
-    api: api || (async (path, body) => { sent.push(...body.events); return { state: "ready", sent: true }; }),
+  const canvas = { width: 1280, height: 720, getBoundingClientRect: () => rect, classList: { toggle() {} } };
+  const desk = {
+    get panels() { return target.panel ? [target.panel] : []; },
+    loaded: true,
+    pick: "",
+    get focus() { return CaptureUI.panelKey(target.panel); },
+    get shown() { return CaptureUI.panelKey(target.panel); },
+    error: "",
+    why: "gone",
+  };
+  const ui = InputPad.mount({
+    $: () => canvas,
+    api: api || (async (_path, body) => { sent.push(...body.events); return { state: "ready", sent: true }; }),
+    toast: () => {},
     requestAnimationFrame: cb => { setTimeout(cb, 0); return 1; },
     navigator: {},
-  };
-  const fns = new Function(...Object.keys(env), `let ctrlWarned = false;\n${code}
-    return { ctrlTouchDown, ctrlTouchMove, ctrlTouchUp, ctrlTouchCancel, ctrlSend, ctrlText, ctrlButton, ctrlKeyEvent, ctrlRelease, ctrlFlushMoves };`)(...Object.values(env));
+    shared: { devGen: 0 },
+    bind: false,
+    hooks: {
+      getView: () => (mode === "abs" ? "flat" : "headset"),
+      getLive: () => true,
+      getDesk: () => desk,
+      panelKey: CaptureUI.panelKey,
+      deskPanel: () => target.panel,
+      noPanelWhy: () => "gone",
+    },
+  });
+  ui.ctrl.on = true;
+  ui.ctrl.state = "ready";
   const at = (id, x, y) => ({ pointerId: id, clientX: x, clientY: y });
-  return { ctrl, sent, target, ...fns, at };
+  return {
+    ctrl: ui.ctrl,
+    sent,
+    target,
+    ctrlTouchDown: ui.ctrlTouchDown,
+    ctrlTouchMove: ui.ctrlTouchMove,
+    ctrlTouchUp: ui.ctrlTouchUp,
+    ctrlTouchCancel: ui.ctrlTouchCancel,
+    ctrlSend: ui.ctrlSend,
+    ctrlText: ui.ctrlText,
+    ctrlButton: ui.ctrlButton,
+    ctrlKeyEvent: ui.ctrlKeyEvent,
+    ctrlRelease: ui.ctrlRelease,
+    ctrlFlushMoves: ui.ctrlFlushMoves,
+    at,
+    destroy: ui.destroy,
+  };
 }
 
 // A tap lands where it was tapped: pointer there first, then the click.
@@ -189,8 +213,22 @@ function page({ mode = "abs", rect = { left: 0, top: 0, width: 640, height: 360 
 }
 // Taps only reach the panel in use, and only once its picture is the one on screen.
 {
-  const fns = ["panelKey", "deskPanel", "ctrlTarget"].map(grab).join("");
-  const check = (desk, live = true) => new Function("desk", "live", "ctrlMode", fns + "; return ctrlTarget();")(desk, live, () => "abs");
+  const check = (desk, live = true) => {
+    const cap = CaptureUI.mount({ bind: false, startPolling: false });
+    Object.assign(cap.desk, desk);
+    const ui = InputPad.mount({
+      bind: false,
+      hooks: {
+        getView: () => "flat",
+        getLive: () => live,
+        getDesk: () => cap.desk,
+        panelKey: CaptureUI.panelKey,
+        deskPanel: () => cap.deskPanel(),
+        noPanelWhy: () => cap.noPanelWhy(),
+      },
+    });
+    return ui.ctrlTarget();
+  };
   const a = { display: ":1", window: 5 }, b = { display: ":0", window: 5 };
   const base = { panels: [a, b], loaded: true, pick: "", focus: ":1/5", shown: ":1/5" };
   if (!check(base).ok) fail("target: shown and in use");
@@ -234,7 +272,7 @@ function page({ mode = "abs", rect = { left: 0, top: 0, width: 640, height: 360 
 // A long paste goes in several requests, so a release never waits behind all of it.
 {
   const batches = [];
-  const p = page({ api: async (path, body) => { batches.push(body.events); return { state: "ready", sent: true }; } });
+  const p = page({ api: async (_path, body) => { batches.push(body.events); return { state: "ready", sent: true }; } });
   p.ctrlText("y".repeat(450));
   p.ctrlButton("left", false);
   await tick(30);

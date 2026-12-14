@@ -145,6 +145,7 @@ class Gates(Base):
         cases = {
             "apk_needs_newer_android": "Punch Fit needs Android API 32; Lepton is Android 11 (API 30)",
             "desktop_closed": "plasmashell is not running: open the desktop in the headset first.",
+            "flatpak_wrong_arch": "com.discordapp.Discord has no ARM64 (aarch64) Linux build on Flathub (x86_64 only), so it can't be installed on the Steam Frame. Try Vesktop (dev.vencord.Vesktop).",
             "rdp_client_missing": "No RDP client found: install Remmina or FreeRDP",
             "cancelled": "ssh exited 3221225773",
         }
@@ -160,12 +161,18 @@ class Gates(Base):
         self.assertEqual([e["properties"]["error_category"] for e in self.queued()], ["tool_missing"])
 
     def test_page_events_are_checked(self):
-        self.assertTrue(tm.page_event({"event": "tab_viewed", "properties": {"tab": "android", "extra": "x"}})["queued"])
-        self.assertEqual(self.queued()[0]["properties"].get("extra"), None)
+        expected_tabs = ("home", "apps", "games", "tools", "settings", "capture", "devices", "control", "android")
+        self.assertEqual(tm.TABS, set(expected_tabs))
+        for tab in expected_tabs:
+            self.assertTrue(tm.page_event({"event": "tab_viewed", "properties": {"tab": tab, "extra": "x"}})["queued"], tab)
+        queued = self.queued()
+        self.assertEqual([e["properties"]["tab"] for e in queued], list(expected_tabs))
+        self.assertTrue(all("extra" not in e["properties"] for e in queued))
         with self.assertRaises(ValueError):
             tm.page_event({"event": "anything_else"})
-        with self.assertRaises(ValueError):
-            tm.page_event({"event": "tab_viewed", "properties": {"tab": "/Users/me/secret"}})
+        for bad_tab in ("", "unknown", "privacy", "shots", "/Users/me/secret", None):
+            with self.subTest(bad_tab=bad_tab), self.assertRaises(ValueError):
+                tm.page_event({"event": "tab_viewed", "properties": {"tab": bad_tab}})
 
 
 class Lifecycle(Base):
@@ -344,6 +351,11 @@ class Scrub(unittest.TestCase):
         self.assertEqual(tm.categorize("adb: failed to install: INSTALL_FAILED_NO_MATCHING_ABIS: x"),
                          ("android_installer", "INSTALL_FAILED_NO_MATCHING_ABIS"))
         self.assertEqual(tm.categorize("X has no arm64-v8a build (armeabi-v7a)")[0], "apk_wrong_abi")
+        self.assertEqual(
+            tm.categorize("tv.plex.PlexHTPC has no ARM64 (aarch64) Linux build on Flathub (x86_64 only)")[0],
+            "flatpak_wrong_arch",
+        )
+        self.assertEqual(tm.categorize("error: Nothing matches foo in remote flathub")[0], "flatpak")
         self.assertEqual(tm.categorize("ssh: connect to host 10.0.0.2 port 22: Connection refused")[0],
                          "frame_unreachable")
         self.assertEqual(tm.categorize("something new")[0], "other")

@@ -1,15 +1,41 @@
-// The page's input queue, run in node against the real functions from ui/index.html.
-import { readFileSync } from "fs";
-const src = readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8");
-const grab = name => src.match(new RegExp(`(?:const ${name} = [^\\n]*\\n)|((?:async )?function ${name}\\([\\s\\S]*?\\n}\\n)`))[0];
-const code = ["isMove", "padSend", "padKeep", "padFlush"].map(grab).join("");
+// The page's input queue, run in node against the real module ui/input-pad.js.
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
+const InputPad = require("../../ui/input-pad.js");
 const fail = msg => { console.log("FAIL " + msg); process.exit(1); };
 
 function page(api) {
-  const pad = { state: "ready", queue: [], sending: false };
   const shown = [];
-  const fns = new Function("pad", "api", "padShow", "devGen", code + "; return { padSend, padFlush };")(pad, api, s => { shown.push(s); pad.state = s.state; }, 0);
-  return { pad, shown, ...fns };
+  const elements = {};
+  const $ = id => elements[id] ||= { classList: { toggle() {} }, textContent: "", disabled: false, hidden: false };
+  const ui = InputPad.mount({
+    $,
+    api,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    shared: { devGen: 0 },
+    bind: false,
+  });
+  ui.pad.state = "ready";
+  // Observe padShow state transitions via $ elements and ui.pad.state.
+  const origSend = ui.padSend;
+  const origFlush = ui.padFlush;
+  // Also allow tracking raw responses by wrapping api.
+  const wrapped = InputPad.mount({
+    $,
+    api: async (p, body) => {
+      const res = await api(p, body);
+      shown.push(res);
+      return res;
+    },
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    shared: { devGen: 0 },
+    bind: false,
+  });
+  wrapped.pad.state = "ready";
+  void origSend; void origFlush; void ui;
+  return { pad: wrapped.pad, shown, padSend: wrapped.padSend, padFlush: wrapped.padFlush, padShow: wrapped.padShow, elements };
 }
 
 // While a request is in flight, events queue by these rules.
@@ -33,7 +59,7 @@ function page(api) {
 for (const [label, api] of [["request failed", async () => { throw new Error("offline"); }],
                             ["not sent", async () => ({ state: "starting", sent: false })],
                             ["queue full", async () => ({ state: "waiting", sent: false })]]) {
-  const { pad, padSend, shown } = page(api);
+  const { pad, padSend } = page(api);
   padSend({ dx: 5 });  // sent and lost: a move, fine to drop
   await new Promise(r => setTimeout(r, 0));
   pad.state = "ready";
@@ -44,24 +70,25 @@ for (const [label, api] of [["request failed", async () => { throw new Error("of
   const q = pad.queue;
   if (!(q.some(e => e.singlerelease) && q.some(e => e.key === "b") && !q.some(e => "dx" in e)))
     fail(label + ": " + JSON.stringify(q));
-  if (!shown.length || shown.at(-1).state === "ready") fail(label + ": state not shown");
+  if (pad.state === "ready") fail(label + ": state not shown");
 }
+
 // Physical key releases survive focus loss during a failed/reconnecting request,
 // including a full queue. A lost keyup must not strand Ctrl/Alt/Super on the Frame.
 {
-  const {pad,padSend}=page(()=>new Promise(()=>{}));
-  padSend({keyCode:29,down:true});
-  pad.state='pairing';
-  for(let i=0;i<250;i++) padSend({key:'x'});
-  pad.state='error';
-  for(const code of [20,56,29,125]) padSend({keyCode:code,down:false});
-  if(pad.queue.filter(e=>e.keyCode&&e.down===false).length!==4) fail('physical releases lost at queue cap');
+  const { pad, padSend } = page(() => new Promise(() => {}));
+  padSend({ keyCode: 29, down: true });
+  pad.state = 'pairing';
+  for (let i = 0; i < 250; i++) padSend({ key: 'x' });
+  pad.state = 'error';
+  for (const code of [20, 56, 29, 125]) padSend({ keyCode: code, down: false });
+  if (pad.queue.filter(e => e.keyCode && e.down === false).length !== 4) fail('physical releases lost at queue cap');
 }
-for(const api of [async()=>{throw Error('offline');},async()=>({state:'starting',sent:false})]) {
-  const {pad,padSend}=page(api);
-  padSend({keyCode:29,down:false});
-  await new Promise(r=>setTimeout(r,0));
-  if(!pad.queue.some(e=>e.keyCode===29&&e.down===false)) fail('unacknowledged physical release was lost');
+for (const api of [async () => { throw Error('offline'); }, async () => ({ state: 'starting', sent: false })]) {
+  const { pad, padSend } = page(api);
+  padSend({ keyCode: 29, down: false });
+  await new Promise(r => setTimeout(r, 0));
+  if (!pad.queue.some(e => e.keyCode === 29 && e.down === false)) fail('unacknowledged physical release was lost');
 }
 
 // Acknowledged text is removed locally, but its pending status must reach padShow
@@ -76,17 +103,22 @@ for(const api of [async()=>{throw Error('offline');},async()=>({state:'starting'
 // Exercise the real status/poll function: queued text leaves pointer controls
 // usable, still polls, shows an eventual error, and does not silently retry it.
 {
-  const pad = { state: "ready", queue: [] }, elements = {};
+  const elements = {};
   let poll = null;
-  const show = new Function("pad", "$", "PAD_STATES", "TOUCH", "padFlush", "devGen", "api",
-    "setTimeout", "clearTimeout", grab("padShow") + "; return padShow;")(
-    pad, id => elements[id] ||= { classList: { toggle() {} } }, {}, false, () => {}, 0,
-    async () => ({ state: "error", message: "Text is retained; try again." }),
-    fn => { poll = fn; return 1; }, () => { poll = null; });
-  show({ state: "ready", queued: 1 });
-  if (pad.state !== "ready" || !poll) fail("pending text disabled pointer or skipped poll");
+  const ui = InputPad.mount({
+    $: id => elements[id] ||= { classList: { toggle() {} }, textContent: "" },
+    api: async () => ({ state: "error", message: "Text is retained; try again." }),
+    setTimeout: fn => { poll = fn; return 1; },
+    clearTimeout: () => { poll = null; },
+    shared: { devGen: 0 },
+    bind: false,
+  });
+  ui.pad.state = "ready";
+  ui.padShow({ state: "ready", queued: 1 });
+  if (ui.pad.state !== "ready" || !poll) fail("pending text disabled pointer or skipped poll");
   await poll();
-  if (pad.state !== "error" || poll || !elements.padHint.textContent.includes("retained"))
+  if (ui.pad.state !== "error" || poll || !elements.padHint.textContent.includes("retained"))
     fail("asynchronous error not surfaced");
+  ui.destroy();
 }
 console.log("queue rules ok");

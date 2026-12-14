@@ -69,25 +69,30 @@ def validate_assets(release):
     expected = set(INSTALLERS) | {"SHA256SUMS"}
     if release.get("draft") is False:
         expected.add("update.json")
-    if not isinstance(assets, list) or len(assets) != len(expected):
-        raise AuditError(f"expected exactly {len(expected)} release assets")
+    if not isinstance(assets, list):
+        raise AuditError("release assets are missing")
     by_name = {}
+    ids = set()
     for asset in assets:
         if not isinstance(asset, dict):
             raise AuditError("release has invalid asset entry")
         name = asset.get("name")
         if not isinstance(name, str) or name in by_name:
             raise AuditError("release has missing, duplicate, or unexpected assets")
+        if type(asset.get("id")) is not int or asset["id"] <= 0 or asset["id"] in ids:
+            raise AuditError("release has invalid or duplicate asset IDs")
+        ids.add(asset["id"])
         by_name[name] = asset
+    if release.get("draft") is True:
+        by_name.pop("update.json", None)
     if set(by_name) != expected:
         raise AuditError("release has missing, duplicate, or unexpected assets")
     for name, asset in by_name.items():
         digest = asset.get("digest")
-        if (type(asset.get("id")) is not int or asset["id"] <= 0
-                or type(asset.get("size")) is not int or asset["size"] <= 0
+        if (type(asset.get("size")) is not int or asset["size"] <= 0
                 or not isinstance(digest, str)
                 or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest)):
-            raise AuditError(f"{name} has no valid ID, size, or SHA-256 digest")
+            raise AuditError(f"{name} has no valid size or SHA-256 digest")
     try:
         expected_sums = CHECKSUMS["checksums"](release).encode("ascii")
     except ValueError as error:
@@ -215,6 +220,20 @@ def inspect_package(path, name, version):
     raise AuditError(f"no package inspection for {name}")
 
 
+def audit_metadata(release, by_name, expected_sums, scratch):
+    sums_path = scratch / "SHA256SUMS"
+    sums_hash = download_asset(by_name["SHA256SUMS"], sums_path)
+    if sums_path.read_bytes() != expected_sums:
+        raise AuditError("SHA256SUMS bytes differ from the ten GitHub asset digests")
+    if release.get("draft") is True:
+        return sums_hash, None
+    manifest_path = scratch / "update.json"
+    manifest_digest = download_asset(by_name["update.json"], manifest_path)
+    manifest_detail = validate_update_manifest(manifest_path, release)
+    manifest_detail["sha256"] = manifest_digest
+    return sums_hash, manifest_detail
+
+
 def audit(tag, report_path, launch_x86_appimage=False):
     if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", tag):
         raise AuditError("expected a version tag such as v0.4.54")
@@ -232,16 +251,7 @@ def audit(tag, report_path, launch_x86_appimage=False):
     by_name, expected_sums = validate_assets(release)
     with tempfile.TemporaryDirectory(prefix=f"frame-{tag}-assets-") as directory:
         scratch = Path(directory)
-        sums_path = scratch / "SHA256SUMS"
-        sums_hash = download_asset(by_name["SHA256SUMS"], sums_path)
-        if sums_path.read_bytes() != expected_sums:
-            raise AuditError("SHA256SUMS bytes differ from the ten GitHub asset digests")
-        manifest_detail = None
-        if not release.get("draft"):
-            manifest_path = scratch / "update.json"
-            manifest_digest = download_asset(by_name["update.json"], manifest_path)
-            manifest_detail = validate_update_manifest(manifest_path, release)
-            manifest_detail["sha256"] = manifest_digest
+        sums_hash, manifest_detail = audit_metadata(release, by_name, expected_sums, scratch)
         rows = []
         for name in INSTALLERS:
             path = scratch / name

@@ -1,8 +1,9 @@
-# GitHub handles approved to bypass contribution auto-close
+# GitHub handles whose new issues/PRs skip the `untriaged` review label.
+# Nothing is auto-closed for anyone; this only saves a triage step.
 # Format: <username> <capability>
 # capability:
-#   issue  future issues stay open
-#   pr     future issues and PRs stay open
+#   issue  future issues skip the label
+#   pr     future issues and PRs skip the label
 # Maintainers add people by replying `lgtmi` or `lgtm` on an issue
 # (.github/workflows/approve-contributor.yml); editing this file by hand works too.
 

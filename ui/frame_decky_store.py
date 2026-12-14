@@ -4,7 +4,6 @@ Only Frame Control owned plugin folders can be updated or removed. The store
 digest validates transport, not plugin trust; store plugins run as the user.
 """
 import base64
-import gzip
 import hashlib
 import io
 import json
@@ -12,11 +11,30 @@ import os
 from pathlib import Path
 import re
 import secrets
-import urllib.request
-import zipfile
 
 import frame_decky
 import framey_compatibility
+
+
+def __getattr__(name):
+    # Defer heavy archive/network stdlib imports until store operations need them.
+    if name == 'urllib':
+        import urllib.request
+        globals()['urllib'] = urllib
+        return urllib
+    if name == 'gzip':
+        import gzip
+        globals()['gzip'] = gzip
+        return gzip
+    if name == 'zipfile':
+        import zipfile
+        globals()['zipfile'] = zipfile
+        return zipfile
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
+
+def _lazy(name):
+    return globals()[name] if name in globals() else __getattr__(name)
 
 
 STORE_URL = 'https://plugins.deckbrew.xyz/plugins'
@@ -91,8 +109,9 @@ def _check_https_response(response, label):
 
 
 def catalog():
-    request = urllib.request.Request(_urls()[0], headers={'User-Agent': 'Frame-Control'})
-    with urllib.request.urlopen(request, timeout=15) as response:
+    urllib_request = _lazy('urllib').request
+    request = urllib_request.Request(_urls()[0], headers={'User-Agent': 'Frame-Control'})
+    with urllib_request.urlopen(request, timeout=15) as response:
         _check_https_response(response, 'Decky store catalog')
         raw = response.read(MAX_STORE + 1)
     if len(raw) > MAX_STORE:
@@ -144,7 +163,8 @@ def archive_info(data, expected_hash, expected_name):
         raise ValueError(f'Plugin archive exceeds the {MAX_ZIP // (1024 * 1024)} MiB download limit')
     if hashlib.sha256(data).hexdigest() != expected_hash:
         raise ValueError('Plugin archive SHA-256 did not match the store')
-    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+    zipfile_mod = _lazy('zipfile')
+    with zipfile_mod.ZipFile(io.BytesIO(data)) as archive:
         files = archive.infolist()
         if not files or len(files) > 3000 or sum(f.file_size for f in files) > MAX_UNPACKED:
             raise ValueError('Plugin archive exceeds the file or size limit')
@@ -451,34 +471,37 @@ def apply_script(plugin_id, digest):
         return ('FRAMEY_SHOTTY_SOURCE = '+repr(source)+'\n'
                 +'FRAMEY_SHOTTY_IPC_SOURCE = '+repr(ipc)+'\n'+APPLY)
     if plugin_id == 28 and digest == EMU_DIGEST:
+        gzip_mod = _lazy('gzip')
         assets = Path(__file__).parent/'vendor/emuchievements-2.0.5'
         payloads = {}
         for arch, expected in EMU_BINARIES.items():
             packed = (assets/f'{arch}.gz').read_bytes()
-            if hashlib.sha256(gzip.decompress(packed)).hexdigest() != expected:
+            if hashlib.sha256(gzip_mod.decompress(packed)).hexdigest() != expected:
                 raise ValueError('Bundled Emuchievements helper SHA-256 mismatch')
             payloads[arch] = base64.b64encode(packed).decode('ascii')
         main = (assets/'main.py.gz').read_bytes()
-        if hashlib.sha256(gzip.decompress(main)).hexdigest() != EMU_MANAGED_MAIN:
+        if hashlib.sha256(gzip_mod.decompress(main)).hexdigest() != EMU_MANAGED_MAIN:
             raise ValueError('Bundled Emuchievements Python SHA-256 mismatch')
         ipc = Path(__file__).with_name('framey_decky_ipc.py').read_text(encoding='utf-8')
         return ('FRAMEY_EMU_BINARIES = '+repr(payloads)+'\n'
                 +'FRAMEY_EMU_MAIN = '+repr(base64.b64encode(main).decode('ascii'))+'\n'
                 +'FRAMEY_EMU_IPC_SOURCE = '+repr(ipc)+'\n'+APPLY)
     if plugin_id == 125 and digest == LOCALSEND_DIGEST:
+        gzip_mod = _lazy('gzip')
         packed = (Path(__file__).parent/'vendor/localsend-0.4.5/aarch64.gz').read_bytes()
-        data = gzip.decompress(packed)
+        data = gzip_mod.decompress(packed)
         if hashlib.sha256(data).hexdigest() != LOCALSEND_AARCH64:
             raise ValueError('Bundled LocalSend ARM64 helper SHA-256 mismatch')
         ipc = Path(__file__).with_name('framey_decky_ipc.py').read_text(encoding='utf-8')
         return ('FRAMEY_LOCALSEND_AARCH64 = '+repr(base64.b64encode(packed).decode('ascii'))+'\n'
                 +'FRAMEY_LOCALSEND_IPC_SOURCE = '+repr(ipc)+'\n'+APPLY)
     if plugin_id == 60 and digest == FILESERVER_DIGEST:
+        gzip_mod = _lazy('gzip')
         assets = Path(__file__).parent/'vendor/deckyfileserver-1.2.0'
         payloads = {}
         for arch, expected in FILESERVER_BINARIES.items():
             packed = (assets/f'{arch}.gz').read_bytes()
-            data = gzip.decompress(packed)
+            data = gzip_mod.decompress(packed)
             if hashlib.sha256(data).hexdigest() != expected:
                 raise ValueError('Bundled DeckyFileServer SHA-256 mismatch')
             payloads[arch] = base64.b64encode(packed).decode('ascii')
@@ -488,12 +511,13 @@ def apply_script(plugin_id, digest):
                 +'FRAMEY_FILESERVER_HASHES = '+repr(FILESERVER_BINARIES)+'\n'
                 +'FRAMEY_FILESERVER_IPC_SOURCE = '+repr(ipc)+'\n'+APPLY)
     if plugin_id == 68 and digest == WINE_CELLAR_DIGEST:
+        gzip_mod = _lazy('gzip')
         assets = Path(__file__).parent/'vendor/wine-cellar-0.2.1'
         packed = (assets/'aarch64.gz').read_bytes()
-        if hashlib.sha256(gzip.decompress(packed)).hexdigest() != WINE_CELLAR_AARCH64:
+        if hashlib.sha256(gzip_mod.decompress(packed)).hexdigest() != WINE_CELLAR_AARCH64:
             raise ValueError('Bundled Wine Cellar ARM64 helper SHA-256 mismatch')
         managed = (assets/'main.py.gz').read_bytes()
-        if hashlib.sha256(gzip.decompress(managed)).hexdigest() != WINE_CELLAR_MANAGED_MAIN:
+        if hashlib.sha256(gzip_mod.decompress(managed)).hexdigest() != WINE_CELLAR_MANAGED_MAIN:
             raise ValueError('Bundled Wine Cellar Python SHA-256 mismatch')
         ipc = Path(__file__).with_name('framey_decky_ipc.py').read_text(encoding='utf-8')
         return ('FRAMEY_WINE_CELLAR_IPC_SOURCE = '+repr(ipc)+'\n'
@@ -3239,7 +3263,8 @@ def change(ssh, action, plugin_id, report=lambda stage, percent=None: None, revi
     if action != 'remove':
         report('Downloading plugin archive', 30)
         url = _urls()[1] + plugin['sha256'] + '.zip'
-        with urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'Frame-Control'}), timeout=35) as response:
+        urllib_request = _lazy('urllib').request
+        with urllib_request.urlopen(urllib_request.Request(url, headers={'User-Agent': 'Frame-Control'}), timeout=35) as response:
             _check_https_response(response, 'Decky plugin archive download')
             data = response.read(MAX_ZIP + 1)
         report('Verifying plugin archive', 50)

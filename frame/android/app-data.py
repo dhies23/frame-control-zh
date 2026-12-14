@@ -5,6 +5,7 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -14,6 +15,92 @@ MAX_BYTES = 20 * 1024 ** 3
 MAX_FILES = 100000
 MAX_MANIFEST = 1024 * 1024
 PKG_RE = re.compile(r'^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)+$', re.ASCII)
+
+
+@contextlib.contextmanager
+def app_directory(components, *, parent=None, private=True):
+    flags = os.O_RDONLY | os.O_DIRECTORY | (os.O_NOFOLLOW if private else 0)
+    with contextlib.ExitStack() as stack:
+        for component in components:
+            parent = os.open(component, flags, dir_fd=parent)
+            stack.callback(os.close, parent)
+        yield parent
+
+
+def read_file(directory, name, *, private=True):
+    flags = os.O_RDONLY | os.O_NONBLOCK | (os.O_NOFOLLOW if private else 0)
+    if not stat.S_ISREG(os.stat(name, dir_fd=directory, follow_symlinks=not private).st_mode):
+        raise ValueError('Expected a regular app installation file')
+    with os.fdopen(os.open(name, flags, dir_fd=directory), 'rb') as source:
+        if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
+            raise ValueError('App installation file changed')
+        return source.read()
+
+
+def installed_metadata(directory, package, expected=None):
+    for marker in ('.frame-update-backup', 'update-recovery.json'):
+        try:
+            os.stat(marker, dir_fd=directory, follow_symlinks=False)
+        except FileNotFoundError:
+            continue
+        raise ValueError('Finish the pending app update or recovery first')
+    text = read_file(directory, 'meta.json').decode('utf-8')
+    record = json.loads(text)
+    if not isinstance(record, dict) or record.get('package') != package:
+        raise ValueError('Installed package does not match its folder')
+    instance = record.get('instance')
+    if isinstance(instance, str) and re.fullmatch('[0-9]+', instance):
+        instance = int(instance)
+    if type(instance) is not int or instance <= 0 or (expected is not None and instance != expected):
+        raise ValueError('Installed app instance is invalid or has changed')
+    launcher = read_file(directory, 'instance.id')
+    canonical = str(instance).encode('ascii')
+    if launcher not in (canonical, canonical + b'\n'):
+        raise ValueError('Launcher instance does not match app metadata')
+    return text
+
+
+def metadata_records(private, package):
+    records = []
+    try:
+        with app_directory((Path.home(), 'Applications', 'Android'), private=private) as root:
+            for folder in [package] if package else sorted(os.listdir(root)):
+                text = None
+                try:
+                    if stat.S_ISREG(os.stat(folder, dir_fd=root, follow_symlinks=False).st_mode):
+                        continue
+                    with app_directory((folder,), parent=root, private=private) as directory:
+                        if private:
+                            text = installed_metadata(directory, folder)
+                        else:
+                            text = read_file(directory, 'meta.json', private=False).decode('utf-8')
+                except (OSError, ValueError, RecursionError):
+                    pass
+                records.append((folder, text))
+    except FileNotFoundError:
+        return []
+    except OSError:
+        raise ValueError('Cannot safely read Android app folders. Check the installation and retry') from None
+    return records
+
+
+@contextlib.contextmanager
+def installation_guard(root, package, instance, *, copying=False):
+    import fcntl
+    components = (Path.home(), 'Applications', 'Android', package)
+
+    def check(directory):
+        with app_directory(components) as current:
+            if not os.path.samestat(os.fstat(directory), os.fstat(current)) or root.resolve() != root.absolute():
+                raise ValueError('App installation or data directory changed')
+            installed_metadata(current, package, instance)
+
+    with app_directory(components) as directory:
+        fcntl.flock(directory, fcntl.LOCK_SH)
+        check(directory)
+        yield
+        if copying:
+            check(directory)
 
 
 def _validate_target(package, instance):
@@ -99,7 +186,7 @@ def backup(root, package, instance, output):
         archive.addfile(member, io.BytesIO(manifest))
 
 
-def restore(root, package, instance, input_stream):
+def restore(root, package, instance, input_stream, *, commit_guard=None):
     _validate_target(package, instance)
     source = root / package
     if source.is_symlink() or not source.is_dir():
@@ -136,7 +223,7 @@ def restore(root, package, instance, input_stream):
                     apply_metadata(target, member)
             for target, member in reversed(directories):
                 apply_metadata(target, member)
-        with package_lock(root, package):  # another restore of this package must not delete our copy
+        with package_lock(root, package), commit_guard or contextlib.nullcontext():
             if source.is_symlink() or not source.is_dir():
                 raise ValueError('private app data does not exist or is a symlink')
             previous = root / ('.' + package + '.before-restore-' + str(time.time_ns()))
@@ -173,6 +260,11 @@ def apply_metadata(path, member):
 
 def main():
     action, package, instance_arg = sys.argv[1:]
+    if action == 'metadata':
+        if package and not PKG_RE.fullmatch(package):
+            raise ValueError('invalid package name')
+        print(json.dumps(metadata_records(instance_arg != 'library', package)))
+        return
     if not re.fullmatch(r'[0-9]+', instance_arg):
         raise ValueError('invalid instance id')
     instance = int(instance_arg)
@@ -181,9 +273,11 @@ def main():
     if root.is_symlink() or root.resolve() != root.absolute():
         raise ValueError('private-data directory traverses a symlink')
     if action == 'backup':
-        backup(root, package, instance, sys.stdout.buffer)
+        with installation_guard(root, package, instance, copying=True):
+            backup(root, package, instance, sys.stdout.buffer)
     elif action == 'restore':
-        print(json.dumps(restore(root, package, instance, sys.stdin.buffer)))
+        guard = installation_guard(root, package, instance)
+        print(json.dumps(restore(root, package, instance, sys.stdin.buffer, commit_guard=guard)))
     else:
         raise ValueError('unknown app-data action')
 
@@ -191,5 +285,5 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (OSError, ValueError, tarfile.TarError) as error:
+    except (OSError, ValueError, RecursionError, tarfile.TarError) as error:
         sys.exit(str(error))

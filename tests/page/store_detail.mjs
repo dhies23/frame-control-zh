@@ -1,27 +1,10 @@
-// The Android store's app page, run in node against the real functions from ui/index.html.
+// The Android store's app page, run in node against the real module ui/store-ui.js.
 // Issue #68: clicking an app opened an empty dialog (a bare horizontal line), because the
 // Devices page's renderDetail replaced the store's. The store's is renderAppDetail now.
-// (tests/test_server.py PageScripts checks no top-level name is declared twice.)
-import { readFileSync } from "fs";
-const src = readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8");
-const lines = src.split("\n");
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
+const StoreUI = require("../../ui/store-ui.js");
 const fail = msg => { console.log("FAIL " + msg); process.exit(1); };
-
-// A top-level declaration, from its first line to where its braces balance.
-function grab(name) {
-  const start = lines.findIndex(l => new RegExp(`^(?:(?:async )?function ${name}\\(|const ${name} = )`).test(l));
-  if (start < 0) fail(`no top-level ${name} in index.html`);
-  let depth = 0;
-  for (let i = start; i < lines.length; i++) {
-    for (const c of lines[i]) depth += c === "{" || c === "[" ? 1 : c === "}" || c === "]" ? -1 : 0;
-    if (depth <= 0) return lines.slice(start, i + 1).join("\n") + "\n";
-  }
-  fail(`unbalanced ${name}`);
-}
-const names = ["esc", "storeName", "storeHue", "storeInitial", "storeText", "storeOpenSource", "sourcePage", "storeImage",
-               "GLYPH_VR", "GLYPH_APP", "RUNS", "storeRuns", "storeReportDetails", "storePickEligible", "STORE_CATS", "storeCat", "storeCard", "storeRow", "storeKind", "storeArt", "storeIcon", "sourceMark", "currentOffer", "detailBadges", "renderAppDetail", "renderAppDetailBody",
-               "updateInstall", "openStoreApp", "loadOfferDetails", "installStoreApp"];
-const code = names.map(grab).join("");
 
 // A fake page: elements by id. The install panel's elements exist only while
 // #detailBody holds the real app page, as in the browser.
@@ -29,16 +12,32 @@ function page(api = async () => ({}), androidApps = []) {
   const els = { appDetail: { open: false, scrollTop: 0, showModal() { this.open = true; } } };
   const inPage = id => ["detailInstall", "detailInstallNote", "detailProgress", "detailOffers"].includes(id);
   const $ = id => inPage(id) && !(els.detailBody?.innerHTML || "").includes(`id="${id}"`) ? null
-    : (els[id] ||= { innerHTML: "", textContent: "", hidden: false, value: 0, removeAttribute() {}, querySelectorAll: () => [] });
-  const sourceState = { apps: [], detail: null, detailRequest: 0, jobs: new Map() };
+    : (els[id] ||= { innerHTML: "", textContent: "", hidden: false, value: 0, setAttribute() {}, removeAttribute() {}, querySelectorAll: () => [] });
   const document = { activeElement: null, querySelector: () => null };
-  const console = { error() {} };
+  const consoleObj = { error() {} };
   const calls = [];
-  const fns = new Function("$", "sourceState", "document", "console", "api", "androidApps", "runJob", "loadAndroid", "act", "window", "devGen", code + "; return { renderAppDetail, openStoreApp, storeCard, storeRow, storePickEligible };")(
-    $, sourceState, document, console, (...a) => { calls.push(a); return api(...a); }, androidApps,
-    async (title, key, work) => work(), () => {}, async (title, work) => work(),
-    { open() { fail("an in-app installation opened an external page"); } }, 0);
-  return { els, sourceState, calls, ...fns };
+  const ui = StoreUI.mount({
+    document,
+    window: { open() { fail("an in-app installation opened an external page"); } },
+    $,
+    console: consoleObj,
+    api: (...a) => { calls.push(a); return api(...a); },
+    runJob: async (_title, _key, work) => work(),
+    act: async (_title, work) => work(),
+    shared: { devGen: 0 },
+    bind: false,
+  });
+  ui.androidApps = androidApps;
+  return {
+    els,
+    sourceState: ui.sourceState,
+    calls,
+    renderAppDetail: ui.renderAppDetail,
+    openStoreApp: ui.openStoreApp,
+    storeCard: ui.storeCard,
+    storeRow: ui.storeRow,
+    storePickEligible: StoreUI.storePickEligible,
+  };
 }
 
 const offer = { source: "fdroid", id: "org.example.brush", source_name: "F-Droid", name: "Open Brush", summary: "Paint in VR",
@@ -104,7 +103,7 @@ const offer = { source: "fdroid", id: "org.example.brush", source_name: "F-Droid
 // installed opens its details without another install or a launch command.
 for (const [job, expected] of [[null, 1], [{ done: false }, 0],
     [{ done: true, result: { package: offer.package } }, 0], [{ done: true, error: "offline" }, 1]]) {
-  const p = page(async path => path === "/api/sources/install" ? { package: offer.package } : {});
+  const p = page(async path => path === "/api/sources/install" ? { package: offer.package } : path === "/api/android" ? { apps: [] } : {});
   p.sourceState.apps = [{ name: "Open Brush", offers: [{ ...offer }] }];
   if (job) p.sourceState.jobs.set(`${offer.source}:${offer.id}`, job);
   await p.openStoreApp(0, true);
@@ -112,32 +111,35 @@ for (const [job, expected] of [[null, 1], [{ done: false }, 0],
   const installs = p.calls.filter(([path]) => path === "/api/sources/install");
   if (installs.length !== expected) fail(`expected ${expected} installation requests, got ${installs.length}`);
   if (installs.some(([, body]) => body.source !== offer.source || body.id !== offer.id)) fail("installed a different offer");
-  if (p.calls.some(([path]) => path === "/api/android")) fail("hero Install launched an already installed app");
+  if (p.calls.some(([path]) => path === "/api/android" && path !== undefined)) {
+    // Only /api/android refreshes (without body) are allowed after install; no launch command.
+    if (p.calls.some(([path, body]) => path === "/api/android" && body)) fail("hero Install launched an already installed app");
+  }
 }
 
 // Report warnings appear on real cards, shelves and details; they are advisory.
 for (const [kind, tone, label] of [['no', 'warning', 'Reported not working'], ['maybe', 'issues', 'Reported issues']]) {
   const p = page();
-  const o = {...offer, verdict: {tone, label: label+' on the Frame'},
-    compat_report: {verdict: kind, lines: ['Reported <unsafe> notes', '2 reports, 0 working']}};
-  const app = {name: o.name, offers: [o]};
+  const o = { ...offer, verdict: { tone, label: label + ' on the Frame' },
+    compat_report: { verdict: kind, lines: ['Reported <unsafe> notes', '2 reports, 0 working'] } };
+  const app = { name: o.name, offers: [o] };
   p.sourceState.apps = [app];
-  p.sourceState.detail = {app, choice: 0};
+  p.sourceState.detail = { app, choice: 0 };
   const card = p.storeCard(app), shelf = p.storeRow('VR picks', 'Synthetic fixtures', [app]);
-  if (!card.includes('>'+label+'</span>') || !shelf.includes('>'+label+'</span>')) fail('warning missing on card or shelf');
+  if (!card.includes('>' + label + '</span>') || !shelf.includes('>' + label + '</span>')) fail('warning missing on card or shelf');
   if (!p.renderAppDetail()) fail('report detail did not render');
   const html = p.els.detailBody.innerHTML;
   if (!html.includes('Saved compatibility reports') || !html.includes('Reported &lt;unsafe&gt; notes')) fail('report evidence missing or unescaped');
   if (html.includes('Reported <unsafe>')) fail('report notes injected HTML');
   if (p.els.detailInstall.disabled || p.els.detailInstall.textContent !== 'Install on the Frame') fail('report disabled installation');
-  if (kind==='no' && p.storePickEligible(o)) fail('broken report is eligible for featured/VR picks');
+  if (kind === 'no' && p.storePickEligible(o)) fail('broken report is eligible for featured/VR picks');
   // A positive report cannot remove a hard blocker. Negative evidence stays visible too.
   for (const reportKind of [kind, 'works']) {
-    const blocked = {...o, verdict: {tone: 'blocked', label: 'No arm64 build'}, compat_report: {...o.compat_report, verdict: reportKind}};
+    const blocked = { ...o, verdict: { tone: 'blocked', label: 'No arm64 build' }, compat_report: { ...o.compat_report, verdict: reportKind } };
     app.offers = [blocked];
     if (!p.renderAppDetail() || !p.els.detailInstall.disabled) fail('report overrode hard blocker');
     if (p.storePickEligible(blocked)) fail('blocked app eligible for picks');
-    if (reportKind!=='works' && !p.storeCard(app).includes('>'+label+'</span>')) fail('hard blocker hid report warning');
+    if (reportKind !== 'works' && !p.storeCard(app).includes('>' + label + '</span>')) fail('hard blocker hid report warning');
   }
 }
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Frame Control intake triage every 30 minutes
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=30min
+RandomizedDelaySec=2min
+Unit=frame-intake-triage.service
+
+[Install]
+WantedBy=timers.target

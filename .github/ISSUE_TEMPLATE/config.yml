@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Feedback form (no GitHub account needed, skips the queue)
+  - name: Feedback form (no GitHub account needed)
     url: https://framecontrol.fun/feedback/
-    about: Bugs, ideas and questions from the website become issues here without being auto-closed.
+    about: Bugs, ideas and questions from the website become issues here.
+  - name: Discord (questions, help and chat)
+    url: https://discord.gg/eq8VMhqGYw
+    about: Ask a quick question or chat with other Frame owners. Bugs still belong in an issue or the feedback form.

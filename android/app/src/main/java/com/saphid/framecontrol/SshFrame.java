@@ -19,7 +19,6 @@ import java.io.PipedOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
-import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -29,19 +28,18 @@ final class SshFrame implements AutoCloseable {
     interface HostApproval { boolean approve(String host, String fingerprint); }
     private static final Pattern PORT = Pattern.compile("Frame Control on http://127\\.0\\.0\\.1:(\\d+)\\s");
     private final Context context;
-    private final String host;
-    private final String user;
+    private final FrameAddress address;
     private final HostApproval approval;
     private final SecureIdentity identity;
     private Session session;
     private ChannelExec server;
     private PipedOutputStream serverInput;
     private int localPort;
+    private String currentKey;
 
-    SshFrame(Context context, String host, String user, HostApproval approval) {
+    SshFrame(Context context, FrameAddress address, HostApproval approval) {
         this.context = context.getApplicationContext();
-        this.host = host;
-        this.user = user;
+        this.address = address;
         this.approval = approval;
         this.identity = new SecureIdentity(context);
     }
@@ -67,9 +65,11 @@ final class SshFrame implements AutoCloseable {
         JSch jsch = new JSch();
         jsch.setHostKeyRepository(new PinnedHosts(context, approval));
         if (password == null) identity.addTo(jsch);
-        Session next = jsch.getSession(user, host, 22);
+        Session next = jsch.getSession(address.user, address.host, address.port);
         next.setConfig("StrictHostKeyChecking", "yes");
         next.setConfig("PreferredAuthentications", password == null ? "publickey" : "password");
+        next.setServerAliveInterval(15000);
+        next.setServerAliveCountMax(2);
         if (password != null) next.setPassword(password);
         next.connect(10000);
         session = next;
@@ -138,6 +138,20 @@ final class SshFrame implements AutoCloseable {
         return localPort;
     }
 
+    /** Probes whether the SSH session and remote server are still alive after backgrounding. */
+    boolean isAlive() {
+        Session current = session;
+        ChannelExec running = server;
+        if (current == null || !current.isConnected() || running == null || running.isClosed()) {
+            return false;
+        }
+        try {
+            return exec("true", 4000).status == 0;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     private String check(String command, int timeout) throws Exception {
         Result result = exec(command, timeout);
         if (result.status != 0) throw new IllegalStateException(result.output.isEmpty() ? "Frame command failed" : result.output);
@@ -145,10 +159,12 @@ final class SshFrame implements AutoCloseable {
     }
 
     private Result exec(String command, int timeout) throws Exception {
-        ChannelExec channel = (ChannelExec) session.openChannel("exec");
+        Session current = session;
+        if (current == null || !current.isConnected()) throw new IllegalStateException("Frame is disconnected");
+        ChannelExec channel = (ChannelExec) current.openChannel("exec");
         channel.setCommand("{ " + command + "; } 2>&1; printf '\\n@@rc=%s\\n' \"$?\"");
         InputStream in = channel.getInputStream();
-        channel.connect(10000);
+        channel.connect(Math.min(timeout, 10000));
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
         byte[] buf = new byte[4096];
@@ -178,7 +194,8 @@ final class SshFrame implements AutoCloseable {
         return Base64.encodeToString(bytes, Base64.NO_WRAP | Base64.URL_SAFE | Base64.NO_PADDING);
     }
     String pageUrl() { return "http://127.0.0.1:" + localPort + "/?key=" + currentKey; }
-    private String currentKey;
+    String sessionKey() { return currentKey; }
+
     private static final class Result {
         final String output;
         final int status;

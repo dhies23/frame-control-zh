@@ -1,7 +1,7 @@
 # Headset view in OBS
 
 Frame Control can send SteamVR's headset mirror and the Frame's output audio to
-OBS on a Linux or macOS computer. A checkout helper is also available for Windows tests. The helper uses the same `/dev/video99` video
+OBS on a Windows, macOS, or Linux computer. The helper uses the same `/dev/video99` video
 source and default-output monitor as **Capture & Live → Record**. It sends a
 local MPEG-TS stream; no port is opened to the LAN or internet.
 
@@ -10,7 +10,8 @@ local MPEG-TS stream; no port is opened to the LAN or internet.
 2. In the **Frame Control desktop app**, open **Capture & Live** and click
    **Start OBS source**. Keep Frame Control open; **Stop OBS source**, switching
    headsets, or quitting the app closes its SSH stream. It uses the selected
-   headset and the app's bundled helper.
+   headset's active verified SSH route (including alternate LAN IPs and
+   Tailscale) and the app's bundled helper.
 3. Expand **OBS setup** in the app to copy the Input URL and format. The port
    can be changed before Start if another program uses 15099. Use that same
    port in OBS. The sender cannot identify which program is listening.
@@ -18,6 +19,30 @@ local MPEG-TS stream; no port is opened to the LAN or internet.
    `udp://127.0.0.1:15099`, and set **Input Format** to `mpegts`. The source
    carries video and AAC audio. Use OBS's audio mixer to choose monitoring and
    recording levels.
+
+**Windows needs Frame Control 0.4.67 or later.** Earlier Windows versions do
+not show **Start OBS source**, so nothing is sent and an OBS Media Source stays
+blank. Check your version in **Privacy & updates** and update there.
+
+### If the OBS source is blank
+
+1. Check the status next to **Start OBS source**. It must say **Sending … to
+   udp://127.0.0.1:15099** (or your port). If it shows an error, fix that
+   first; OBS cannot show anything until this says Sending.
+2. Use a **Media Source**, not a Browser Source. A Browser Source would show
+   the whole app, and the app's local address changes each time it starts. In
+   the Media Source, **Local File** must be
+   cleared, **Input** must match the port in **OBS setup** exactly, and
+   **Input Format** must be `mpegts`.
+3. Start Frame Control's source first. Then hide and show the Media Source, or
+   open its properties and click OK, so that OBS opens the stream again.
+4. Look at Frame Control's live view. If it is black too, the headset is idle
+   or unworn; wake it and wear it.
+5. If you use **Window Capture** of the Frame Control window instead, set
+   **Capture Method** to **Modern (WGC)** (called **Windows 10 (1903 and up)**
+   before OBS 33) and do not minimize the window. **Legacy (BitBlt)** can show
+   a black window. Window Capture has no
+   headset sound and shows the app around the view.
 
 From a source checkout, you can instead install `python3` on the computer and
 run:
@@ -28,11 +53,10 @@ run:
 
 Ctrl+C stops the checkout helper. The app closes a control pipe when you click
 Stop or quit; the helper then closes its SSH child, including on Windows. Encoding runs on the Frame; the computer does not need FFmpeg. The desktop
-app bundles Python. A source checkout needs Python 3.8+ and OpenSSH Client.
-The Windows button is hidden: native Windows/Frame streaming and OBS have
-not passed an end-to-end test. A Windows 11 VM passed the helper control-pipe,
-late UDP receiver and child-cleanup fixture; its real-headset bridge delivered
-zero packets. These are separate results, not native Windows support.
+app bundles Python and enables **Start OBS source** on Windows, macOS, and
+Linux, using Windows' OpenSSH Client (`ssh.exe`) on Windows. A source checkout
+needs Python 3.8+ and OpenSSH Client, and still works standalone with
+`--frame <alias>`.
 If no first packet arrives within 20 seconds, or an active stream sends no
 packet for 10 seconds, the helper closes SSH and shows an error instead of
 leaving **Start OBS source** waiting or a frozen source running indefinitely.

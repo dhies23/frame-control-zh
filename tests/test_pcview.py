@@ -148,7 +148,7 @@ class PageTests(unittest.TestCase):
     def test_opt_in_is_remembered_with_the_client_preferences(self):
         self.assertIn("const keys = ['mvSeparate', 'padUsed', 'pcView']", self.page)
         prefs = (ROOT / 'app' / 'preferences.js').read_text(encoding='utf-8')
-        self.assertIn('const KEYS = ["mvSeparate", "padUsed", "pcView"];', prefs)
+        self.assertIn('pcView: binary', prefs)
 
 
 class UpgradeCleanupTests(unittest.TestCase):

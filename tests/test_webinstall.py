@@ -415,6 +415,137 @@ class ServerJobs(unittest.TestCase):
         self.assertEqual(job["phase"], "error")
         self.assertIn("disk full", job["error"])
 
+    def _fake_link(self, snap):
+        return mock.Mock(snapshot=mock.Mock(return_value=snap))
+
+    def test_frame_status_maps_link_phases_and_failures(self):
+        s = self.server
+        cases = [
+            ({"phase": "connected", "device": {"id": "d1", "name": "Living Room Frame"}},
+             True, "connected", None),
+            ({"phase": "connecting", "device": {"id": "d1", "name": "Living Room Frame"}},
+             False, "connecting", "wait"),
+            ({"phase": "failed", "device": {"id": "none", "name": "No headset"},
+              "error": {"message": "No headset is set up yet."}},
+             False, "not_set_up", "setup"),
+            ({"phase": "failed", "device": {"id": "d1", "name": "Frame"},
+              "error": {"auth": "denied", "message": "Key was rejected"}},
+             False, "auth", "setup"),
+            ({"phase": "failed", "device": {"id": "d1", "name": "Frame"},
+              "error": {"hostkey": {"host": "frame.local"}, "message": "Host key changed"}},
+             False, "hostkey", "trust"),
+            ({"phase": "failed", "device": {"id": "d1", "name": "Frame"},
+              "error": {"message": "Couldn't reach Frame"}},
+             False, "unreachable", "wake"),
+        ]
+        for snap, ready, state, action in cases:
+            with mock.patch.object(s, "LOCAL", False), mock.patch.object(s, "LINK", self._fake_link(snap)):
+                fs = s._webinstall_frame_status()
+            self.assertEqual((fs["ready"], fs["state"], fs["action"]), (ready, state, action), snap)
+
+    def test_webinstall_check_includes_frame_readiness(self):
+        s = self.server
+        plan = {"url": "https://example.com/a.apk", "name": "App", "file": "a.apk", "kind": "apk",
+                "kindLabel": "Android app", "host": "example.com", "linkHost": "example.com",
+                "size": 1024, "sha256": None, "exe": None, "source": "https://example.com/a.apk"}
+        snap = {"phase": "failed", "device": {"id": "d1", "name": "Frame"}, "error": {"message": "Frame is asleep"}}
+        try:
+            with mock.patch.object(s.frame_webinstall, "plan", return_value=plan), \
+                 mock.patch.object(s, "LOCAL", False), \
+                 mock.patch.object(s, "LINK", self._fake_link(snap)):
+                out = s.webinstall_check({"url": plan["url"]})
+            self.assertEqual(out["frame"]["ready"], False)
+            self.assertEqual(out["frame"]["state"], "unreachable")
+            self.assertEqual(out["frame"]["action"], "wake")
+            self.assertIn(out["id"], s._web_plans)
+        finally:
+            s._web_plans.clear()
+
+    def test_webinstall_start_precheck_preserves_plan_when_frame_offline(self):
+        s = self.server
+        plan = {"url": "https://example.com/a.apk", "name": "App", "file": "a.apk", "kind": "apk", "size": 512, "exe": None}
+        offline_link = self._fake_link({"phase": "failed", "device": {"id": "none", "name": "No headset"},
+                                        "error": {"message": "No headset is set up yet."}})
+        online_link = self._fake_link({"phase": "connected", "device": {"id": "d1", "name": "Frame"}})
+        s._web_plans["p1"] = plan
+        try:
+            with mock.patch.object(s, "LOCAL", False), mock.patch.object(s, "LINK", offline_link):
+                with self.assertRaises(s.Failure) as caught:
+                    s.webinstall_start({"id": "p1"})
+            self.assertEqual(caught.exception.status, 409)
+            self.assertEqual(caught.exception.extra["offline"], True)
+            self.assertEqual(caught.exception.extra["retryable"], True)
+            self.assertEqual(caught.exception.extra["frame"]["state"], "not_set_up")
+            self.assertIn("p1", s._web_plans)
+
+            fake_worker = mock.Mock()
+            with mock.patch.object(s, "LOCAL", False), mock.patch.object(s, "LINK", online_link), \
+                 mock.patch.object(s, "busy_thread", return_value=fake_worker):
+                res = s.webinstall_start({"id": "p1"})
+            self.assertEqual(res, {"job": "p1"})
+            self.assertNotIn("p1", s._web_plans)
+            fake_worker.start.assert_called_once()
+        finally:
+            s._web_plans.clear()
+            s._web_jobs.clear()
+            s._web_workers.clear()
+
+    def test_webinstall_run_mid_download_disconnect_restores_plan_and_recovery(self):
+        s = self.server
+        plan = {"url": "https://example.com/a.apk", "name": "App", "file": "a.apk", "kind": "apk", "size": 100, "exe": None}
+        job = {"phase": "download", "done": 0, "total": 100, "detail": "", "message": None,
+               "error": None, "recovery": None, "cancel": False}
+        offline_link = self._fake_link({"phase": "failed", "device": {"id": "d1", "name": "Frame"},
+                                        "error": {"message": "Can't reach Frame"}})
+        def fake_dl(_plan, folder, **_kw):
+            p = os.path.join(folder, "a.apk")
+            Path(p).write_bytes(b"apk")
+            return p
+        try:
+            with mock.patch.object(s, "LOCAL", False), \
+                 mock.patch.object(s, "LINK", offline_link), \
+                 mock.patch.object(s, "ensure_master"), \
+                 mock.patch.object(s.frame_webinstall, "download", side_effect=fake_dl), \
+                 mock.patch.object(s.frame_webinstall, "dispatch") as dispatch:
+                s._webinstall_run(plan, job, pid="p-mid")
+            dispatch.assert_not_called()
+            self.assertEqual(job["phase"], "error")
+            self.assertIsNotNone(job["recovery"])
+            self.assertTrue(job["recovery"]["retryable"])
+            self.assertEqual(job["recovery"]["state"], "unreachable")
+            self.assertEqual(job["recovery"]["action"], "wake")
+            self.assertIs(s._web_plans.get("p-mid"), plan)
+        finally:
+            s._web_plans.clear()
+
+    def test_webinstall_run_ssh_install_failure_returns_friendly_recovery(self):
+        s = self.server
+        plan = {"url": "https://example.com/a.apk", "name": "App", "file": "a.apk", "kind": "apk", "size": 100, "exe": None}
+        job = {"phase": "download", "done": 0, "total": 100, "detail": "", "message": None,
+               "error": None, "recovery": None, "cancel": False}
+        online_link = self._fake_link({"phase": "connected", "device": {"id": "d1", "name": "Frame"}})
+        ssh_err = s.frame_host.link_failure(s.frame_android.FrameError("ssh: connect to host frame port 22: No route to host"))
+        def fake_dl(_plan, folder, **_kw):
+            p = os.path.join(folder, "a.apk")
+            Path(p).write_bytes(b"apk")
+            return p
+        try:
+            with mock.patch.object(s, "LOCAL", False), \
+                 mock.patch.object(s, "LINK", online_link), \
+                 mock.patch.object(s, "ensure_master"), \
+                 mock.patch.object(s.frame_webinstall, "download", side_effect=fake_dl), \
+                 mock.patch.object(s.frame_webinstall, "dispatch", side_effect=ssh_err):
+                s._webinstall_run(plan, job, pid="p-ssh")
+            self.assertEqual(job["phase"], "error")
+            self.assertIsNotNone(job["recovery"])
+            self.assertTrue(job["recovery"]["retryable"])
+            self.assertEqual(job["recovery"]["state"], "unreachable")
+            self.assertIn("asleep", job["error"].lower())
+            self.assertNotIn("No route to host", job["error"])
+            self.assertIs(s._web_plans.get("p-ssh"), plan)
+        finally:
+            s._web_plans.clear()
+
 
 @unittest.skipUnless(shutil.which("node"), "needs node")
 class LinkParsing(unittest.TestCase):
@@ -444,6 +575,10 @@ class LinkParsing(unittest.TestCase):
         self.assertEqual(res["parsed"][2]["kind"], "manifest")
         self.assertEqual(res["parsed"][len(good):], [None] * len(bad))
         self.assertEqual(res["argv"], good[0])
+
+    def test_user_agent_uses_canonical_repo_url(self):
+        self.assertIn("https://github.com/saphid/frame-control", wi.USER_AGENT)
+        self.assertNotIn("saphid/steam-frame", wi.USER_AGENT)
 
 
 if __name__ == "__main__":

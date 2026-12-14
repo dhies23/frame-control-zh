@@ -12,8 +12,10 @@ import zlib
 # android: attribute resource ids; names can be stripped by shrinkers, ids can't.
 ATTR = {0x01010001: 'label', 0x01010002: 'icon', 0x01010003: 'name',
         0x01010024: 'value', 0x0101021b: 'versionCode', 0x0101021c: 'versionName', 0x0101020c: 'minSdkVersion',
-        0x01010202: 'targetActivity', 0x01010591: 'isSplitRequired'}
-T_REF, T_STRING, T_INT_DEC, T_INT_HEX = 0x01, 0x03, 0x10, 0x11
+        0x01010202: 'targetActivity', 0x01010281: 'glEsVersion', 0x0101028e: 'required',
+        0x0101055b: 'isFeatureSplit', 0x01010576: 'versionCodeMajor', 0x01010591: 'isSplitRequired',
+        0x0101064e: 'requiredSplitTypes', 0x0101064f: 'splitTypes'}
+T_REF, T_STRING, T_INT_DEC, T_INT_HEX, T_INT_BOOL = 0x01, 0x03, 0x10, 0x11, 0x12
 # APKs can come from websites (install links), so nothing read from one may be
 # unbounded. zipfile stops at a member's declared size, so checking it is enough.
 MAX_MANIFEST = 16 * 1024**2
@@ -198,6 +200,18 @@ class Resources:
         return self.strings[value] if dtype == T_STRING and value < len(self.strings) else None
 
 
+def _manifest_bool(attr, default=False):
+    """Boolean value of an Android manifest attribute (default when absent)."""
+    if not attr:
+        return default
+    dtype, value, raw = attr
+    if dtype in (T_INT_BOOL, T_INT_DEC, T_INT_HEX):
+        return bool(value)
+    if raw is not None:
+        return raw.strip().lower() not in ('false', '0', '')
+    return default
+
+
 def _text(attr, res):
     """An attribute's string value, preferring the default then English resource."""
     if not attr:
@@ -272,6 +286,21 @@ def apk_info(path):
         if not package:
             raise ApkError('the APK manifest has no package name')
         min_sdk = sdk.get('minSdkVersion')
+        split = _text(manifest.get('split'), res) or None
+        is_feature_split = _manifest_bool(manifest.get('isFeatureSplit'), False)
+        raw_split_types = _text(manifest.get('requiredSplitTypes'), res) or ''
+        required_split_types = [t.strip() for t in raw_split_types.split(',') if t.strip()]
+        split_required = _manifest_bool(app.get('isSplitRequired'), False) or bool(required_split_types)
+        required_features = sorted({
+            name for tag, attrs in elements if tag == 'uses-feature'
+            for name in (_text(attrs.get('name'), res),)
+            if name and _manifest_bool(attrs.get('required'), True)
+        })
+        required_libraries = sorted({
+            name for tag, attrs in elements if tag == 'uses-library'
+            for name in (_text(attrs.get('name'), res),)
+            if name and _manifest_bool(attrs.get('required'), True)
+        })
         info = {
             'package': package,
             'version_code': manifest.get('versionCode', (None, None))[1],
@@ -279,6 +308,12 @@ def apk_info(path):
             'label': _text(app.get('label'), res) or package,
             'abis': sorted({n.split('/')[1] for n in names if n.startswith('lib/') and n.count('/') >= 2}),
             'min_sdk': min_sdk[1] if min_sdk and min_sdk[0] in (T_INT_DEC, T_INT_HEX) else None,
+            'split': split,
+            'is_feature_split': is_feature_split,
+            'split_required': split_required,
+            'required_split_types': required_split_types,
+            'required_features': required_features,
+            'required_libraries': required_libraries,
             'icon_png': None,
         }
         info.update(vr_info)

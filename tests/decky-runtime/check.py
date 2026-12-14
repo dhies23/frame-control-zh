@@ -754,15 +754,23 @@ def main():
             if case['probe'] == 'proton-launch-private-wrapper':
                 import proton_launch_private
                 proton_launch_fixture = proton_launch_private.start(home, env)
+            loader_spawn_ns = time.monotonic_ns()
+            discovery_budget = 60 if (args.terminal_browser_candidate or args.terminal_http_candidate) else 20
             backend = subprocess.Popen([str(loader)], env=env, stdout=log, stderr=log, start_new_session=True)
             processes.append(backend)
             discovered = until_ready(lambda: rpc('loader/get_plugins'), 'published Decky plugin discovery',
-                                     timeout=60 if (args.terminal_browser_candidate or args.terminal_http_candidate) else 20)
+                                     timeout=discovery_budget)
             assert len(discovered) == 1 and discovered[0]['name'] == record['name'], discovered
             assert discovered[0]['version'] == record['version'] and not discovered[0]['disabled'], discovered
             report['discovered'] = discovered
             if case['probe'] == 'terminal-private-pty':
-                report['terminalDiscoveryMonotonicNs'] = time.monotonic_ns()
+                discovery_ns = time.monotonic_ns()
+                report['terminalDiscoveryMonotonicNs'] = discovery_ns
+                report['terminalStartupTiming'] = dict(
+                    loaderSpawnMonotonicNs=loader_spawn_ns,
+                    discoveryMonotonicNs=discovery_ns,
+                    discoveryBudgetSeconds=discovery_budget,
+                )
 
             def legacy(method, **kwargs):
                 response = rpc('loader/call_legacy_plugin_method', record['name'], method, kwargs)
@@ -796,7 +804,8 @@ def main():
             elif case['probe'] == 'terminal-private-pty':
                 from terminal_lifecycle import probe
                 report['terminalLifecycle'] = probe(record['name'], home, backend, processes,
-                    discovery_ns=report['terminalDiscoveryMonotonicNs'])
+                    discovery_ns=report['terminalDiscoveryMonotonicNs'],
+                    startup_timing=report['terminalStartupTiming'])
                 if args.terminal_browser_candidate:
                     from terminal_browser import exercise
                     report['terminalBrowser'] = exercise(record['name'], home)

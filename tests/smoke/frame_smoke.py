@@ -129,18 +129,21 @@ def preflight():
         raise RuntimeError('Locked SteamVR and battery preflight failed: ' + result.stderr.strip())
     state = json.loads(result.stdout)
     if state.get('activity') != 3:
-        raise RuntimeError('Frame is awake or SteamVR activity is unknown; active session untouched')
+        raise RuntimeError('Frame is awake or SteamVR activity is unknown; active session untouched '
+                           f'(activity {state.get("activity")!r})')
     proximity = state.get('proximity')
     if (not isinstance(proximity, list) or not proximity or
             any(not isinstance(value, (int, float)) or isinstance(value, bool) or
                 not math.isfinite(value) or value < 0 or value > 10
                 for value in proximity)):
-        raise RuntimeError('Frame proximity is active or unknown; active session untouched')
+        raise RuntimeError('Frame proximity is active or unknown; active session untouched '
+                           f'(proximity {proximity!r})')
     battery = state.get('battery')
     if (not isinstance(battery, list) or not battery or
             any(type(value) is not int or value < 20 or value > 100
                 for value in battery)):
-        raise RuntimeError('Frame battery is unavailable or below the smoke threshold')
+        raise RuntimeError('Frame battery is unavailable or below the smoke threshold '
+                           f'(battery {battery!r}, needs 20-100%)')
     return state
 
 

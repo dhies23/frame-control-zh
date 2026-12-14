@@ -13,15 +13,34 @@ Usage: python3 - owned            # owned games + download status, JSON
 Prints one JSON object. Errors are {"error": "..."} with exit status 1.
 """
 import base64
-import http.client
 import json
 import os
 import socket
 import struct
-import subprocess
 import sys
 import time
-from urllib.parse import urlsplit
+
+
+def __getattr__(name):
+    # Keep cold imports minimal for bounded per-call RPC/event/diagnostic helpers.
+    if name == "http":
+        import http.client
+        globals()["http"] = http
+        return http
+    if name == "subprocess":
+        import subprocess
+        globals()["subprocess"] = subprocess
+        return subprocess
+    if name == "urlsplit":
+        from urllib.parse import urlsplit
+        globals()["urlsplit"] = urlsplit
+        return urlsplit
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def _lazy(name):
+    return globals()[name] if name in globals() else __getattr__(name)
+
 
 CDP = "http://127.0.0.1:8080/json"
 
@@ -43,8 +62,10 @@ class Page:
     """Minimal CDP-over-WebSocket client (text frames, no extensions)."""
 
     def __init__(self, title="SharedJSContext"):
-        target = urlsplit(CDP)
-        client = http.client.HTTPSConnection if target.scheme == "https" else http.client.HTTPConnection
+        http_client = _lazy("http").client
+        split = _lazy("urlsplit")
+        target = split(CDP)
+        client = http_client.HTTPSConnection if target.scheme == "https" else http_client.HTTPConnection
         connection = client(target.hostname, target.port, timeout=5)
         try:
             # CDP is a direct local endpoint. Avoid urllib.request's proxy,
@@ -57,7 +78,7 @@ class Page:
             if response.status != 200:
                 raise OSError(f"HTTP {response.status} {response.reason}")
             pages = json.load(response)
-        except (OSError, http.client.HTTPException) as e:
+        except (OSError, http_client.HTTPException) as e:
             raise Fail(f"Steam's UI isn't answering on {CDP} ({e}); is Steam running?")
         finally:
             connection.close()
@@ -68,7 +89,7 @@ class Page:
                     and isinstance(p.get("webSocketDebuggerUrl"), str) and p.get("webSocketDebuggerUrl")), None)
         if not url:
             raise Fail(f"no {title} page; Steam may still be starting")
-        ws = urlsplit(url)
+        ws = split(url)
         host = ws.hostname
         port = ws.port or (443 if ws.scheme == "wss" else 80)
         ws_path = ws.path or "/"
@@ -232,8 +253,9 @@ WIZARD_JS = """SteamClient.Installs.GetInstallManagerInfo().then(i => ({
 
 def steam_url(url):
     """Hand a steam:// URL to the running client (the `steam` wrapper forwards it)."""
-    subprocess.Popen(["steam", url], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                     stderr=subprocess.DEVNULL, start_new_session=True)
+    sub = _lazy("subprocess")
+    sub.Popen(["steam", url], stdin=sub.DEVNULL, stdout=sub.DEVNULL,
+              stderr=sub.DEVNULL, start_new_session=True)
 
 
 def owned():

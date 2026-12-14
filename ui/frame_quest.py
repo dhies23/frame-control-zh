@@ -299,7 +299,7 @@ def inspect(package_name, base, splits=(), info=None):
         raise QuestError(f"{label} is a 32-bit-only build ({', '.join(abis)}). The Frame runs 64-bit ARM "
                          "(arm64-v8a) apps only; older Quest games are often 32-bit. Ask the developer "
                          "whether a 64-bit build exists.")
-    android.check_installable(dict(info, abis=abis))  # Android version
+    android.check_installable(dict(info, abis=abis), has_splits=bool(splits))  # Android version, features & libraries
     if splits:
         android.split_entries(base, splits)  # a split APK Frame Control can't merge fails now
     warnings = [ENTITLEMENT] if platform_sdk else []

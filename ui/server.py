@@ -57,6 +57,7 @@ import frame_catalog  # noqa: E402
 import frame_clips  # noqa: E402
 import frame_autosync  # noqa: E402
 import frame_devices  # noqa: E402
+import frame_artwork  # noqa: E402
 import frame_steamgriddb
 import frame_comfort  # noqa: E402
 import frame_contact  # noqa: E402
@@ -71,10 +72,13 @@ import frame_quest  # noqa: E402
 import frame_meta  # noqa: E402
 import frame_power  # noqa: E402
 import frame_report  # noqa: E402
+import frame_setup  # noqa: E402
 import frame_store  # noqa: E402
 import frame_telemetry  # noqa: E402
+import frame_update_health  # noqa: E402
 import frame_titles  # noqa: E402
 import frame_touch  # noqa: E402
+import frame_voice  # noqa: E402
 import frame_webinstall  # noqa: E402
 import frame_wireless  # noqa: E402
 import frame_vr  # noqa: E402
@@ -90,144 +94,195 @@ import frame_headset  # noqa: E402
 
 frame_host.trust_bundled_cas()
 
-HERE = Path(__file__).resolve().parent
-# On the Frame itself, every `ssh frame COMMAND` the server and its helpers run
-# goes to local-bin/ssh, which runs COMMAND here instead, so one code path serves
-# both. Nothing listens beyond 127.0.0.1; the phone reaches it through SSH.
-LOCAL = os.environ.get("FRAME_LOCAL") == "1"
-HEADSET_RUNTIME = LOCAL and os.environ.get("FRAME_HEADSET_RUNTIME") == "1"
-if LOCAL:
-    os.environ["PATH"] = f"{HERE / 'local-bin'}{os.pathsep}{os.environ.get('PATH', '')}"
+import server_ssh  # noqa: E402
+from server_ssh import (  # noqa: E402
+    CONTROL,
+    DEVICE,
+    FRAME,
+    FRAME_FROM_ENV,
+    HEADSET_RUNTIME,
+    HERE,
+    HOST_OPTS,
+    INPUT_NAME,
+    JOB_TTL,
+    LINK,
+    LOCAL,
+    MUX,
+    MUX_BASE,
+    NOT_HEADSET_WORK,
+    PRIVATE,
+    SSH,
+    SSH_TAIL,
+    UNREACHABLE,
+    Failure,
+    JobCancelled,
+    _CancelHandle,
+    _PUSH_STREAM_CHUNK,
+    _RSYNC_PROGRESS,
+    _STOP_KILL_GRACE,
+    _WINDOWS_SSH_DROPPED,
+    _cleanup_remote_part,
+    _config_repaired,
+    _drain_queue,
+    _force_kill_if_alive,
+    _human_bytes,
+    _jobs,
+    _jobs_lock,
+    _kill_proc,
+    _live_tunnels,
+    _new_job_locked,
+    _next_chunk,
+    _pipe_reader,
+    _progress_emitter,
+    _prune_jobs_locked,
+    _push_file_rsync,
+    _push_file_ssh_stream,
+    _push_timeout,
+    _queue,
+    _queue_state,
+    _restage_locked,
+    _retryable_windows_ssh,
+    _route_lock,
+    _rsync_progress2_cache,
+    _rsync_supports_progress2,
+    _run_job,
+    _run_retryable_ssh,
+    _stop_proc,
+    _validate_local_file,
+    _work,
+    _work_lock,
+    agent_target,
+    busy_thread,
+    cancel_job,
+    connection_route,
+    connection_state,
+    devices_get,
+    devices_post,
+    ensure_master,
+    error_body,
+    fetch_file,
+    install_queue,
+    job_status,
+    open_setup,
+    openssh_failure,
+    push_file,
+    queue_action,
+    queue_job,
+    repair_ssh_config,
+    route,
+    ssh,
+    start_job,
+    strip_ansi,
+    terminal,
+    transfer_local,
+    unreachable,
+    working,
+)
+import server_android_adb  # noqa: E402
+from server_android_adb import (  # noqa: E402
+    ADB_PORTS,
+    DENSITY_RANGE,
+    DISPLAY_READ,
+    FONT_RANGE,
+    HEIGHT_RANGE,
+    KNOWN_LABELS,
+    SIZE_RE,
+    WIDTH_RANGE,
+    AdbTunnel,
+    PodmanShell,
+    _adb_lock,
+    adb,
+    adb_path,
+    android_display,
+    android_displays,
+    android_shell,
+    free_local_port,
+    lepton_ports,
+    parse_display,
+)
+import server_input  # noqa: E402
+from server_input import (  # noqa: E402
+    CLIPBOARD_EMPTY,
+    CLIPBOARD_LIMIT,
+    CLIPBOARD_TOO_BIG,
+    COPY,
+    COPY_CMD,
+    DESKTOP_BUS,
+    DESKTOP_CLOSED,
+    INPUT_BATCH_LIMIT,
+    INPUT_FLAGS,
+    INPUT_MOVE_LIMIT,
+    INPUT_TEXT_LIMIT,
+    KDECONNECT,
+    KDECONNECT_HOME,
+    KDE_QUEUE_LIMIT,
+    KDE_WAIT,
+    KLIPPER_IMAGE,
+    PAD_CLICKS,
+    PAD_KEYS,
+    PAD_MODS,
+    PAD_NOTCH,
+    PANEL_DISPLAY,
+    PANEL_WINDOW,
+    PASTE,
+    PASTE_CMD,
+    TOUCH_BUTTONS,
+    TYPING_SETTLE,
+    InputAgent,
+    TouchAgent,
+    _drain_kde,
+    _input,
+    _kde_cancel,
+    _kde_error,
+    _kde_lock,
+    _kde_queue,
+    _kde_route,
+    _kde_until,
+    _kde_worker,
+    _note_typed,
+    _pad_send_lock,
+    _queue_for_kde,
+    _start_kde_locked,
+    _touch,
+    _typed_until,
+    clipboard,
+    desktop_failure,
+    file_sha256,
+    headset_clipboard,
+    input_client,
+    input_event,
+    kdeconnect_packages,
+    kdeconnect_stamp,
+    num_value,
+    pad_events,
+    pad_status,
+    panel_capture,
+    panel_target,
+    panels,
+    remote_input,
+    remote_touch,
+    reset_pad_route,
+    start_pad,
+    touch_event,
+    typed_in_kde,
+    typing_seconds,
+)
+
 UI_KEY = os.environ.get("FRAME_UI_KEY") or "1"
+# Voice input (ui/voice-input.js): the bundled speech-to-text code, and the model the
+# first use downloads (ui/frame_voice.py), served only once every file is verified.
+VOICE_VENDOR = {"/vendor/transformers/transformers.min.js": ("transformers.min.js", "text/javascript; charset=utf-8"),
+                "/vendor/transformers/ort-wasm-simd-threaded.mjs": ("ort-wasm-simd-threaded.mjs", "text/javascript; charset=utf-8"),
+                "/vendor/transformers/ort-wasm-simd-threaded.wasm": ("ort-wasm-simd-threaded.wasm", "application/wasm")}
+VOICE_MODEL_PREFIX = "/voice-model/onnx-community/whisper-tiny/"
 FRAMEY_CHECK_LOCK = threading.Lock()
-DEVICE = os.environ.get("FRAME_DEVICE") or "phone"
-# What the Frame's KDE Connect calls this device (keyboard and trackpad).
-INPUT_NAME = DEVICE if LOCAL else socket.gethostname().split(".")[0]
-FRAME = os.environ.get("FRAME_ALIAS", "frame")
-FRAME_FROM_ENV = "FRAME_ALIAS" in os.environ
-if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", FRAME):
-    sys.exit(f"FRAME_ALIAS must be a plain host alias, not {FRAME!r}")
-# Reuse one SSH connection for the frequent status/screenshot calls, where ssh
-# supports it (not on Windows: there every command connects on its own).
-# A private server (the MCP adapter starts one per session) keeps its own SSH masters, and
-# uses the headsets without editing them.
-PRIVATE = os.environ.get("FRAME_PRIVATE_SSH") == "1"
-CONTROL = None if LOCAL else frame_host.control_path(private=PRIVATE)
-# The ControlPath itself is per headset: the connector puts it in HOST_OPTS.
-MUX = ["ssh", "-o", "BatchMode=yes"]
-MUX_BASE = list(MUX)
-# Commands use the master when it's up and connect directly when it isn't.
-SSH_TAIL = [*(["-o", "ControlMaster=no"] if CONTROL else []), "-o", "ConnectTimeout=5"]
-SSH = [*MUX, *SSH_TAIL]
-# The address the connector picked (-o HostName=... and friends), in every ssh command.
-HOST_OPTS = []
-
-# Android helpers share the multiplexed connection when it's up.
-frame_android.SSH_OPTS = SSH[1:]
-
-
 _power = frame_power.Observation()
-# Pad delivery reserves the route before its own locks; InputAgent.start()
-# captures that same route synchronously, so this lock must be reentrant.
-_route_lock = threading.RLock()
-
-
-def route(alias, host_opts):
-    """Point every ssh, scp and rsync at `alias` with `host_opts` (frame_link calls this
-    when it picks a headset and an address). The lists change in place, so code holding
-    them follows; frame_titles reads frame_android.SSH_OPTS at call time."""
-    global FRAME, HOST_OPTS
-    with _route_lock:
-        moved = alias != FRAME
-        if moved:
-            _power.stop('Headset switched; received samples retained for the previous headset')
-            reset_pad = globals().get("reset_pad_route")
-            if reset_pad:
-                reset_pad()  # cancel queued input and both agents before publishing the new route
-            frame_catalog._env.clear()  # the SteamOS and Lepton builds reports record are per headset
-        FRAME = frame_android.FRAME = alias
-        HOST_OPTS = list(host_opts)
-        MUX[:] = [*MUX_BASE, *HOST_OPTS]
-        SSH[:] = [*MUX, *SSH_TAIL]
-        frame_android.SSH_OPTS = SSH[1:]
-    # Long-lived ssh processes started on the old route (outside the lock: they take their own).
-    mv = globals().get("macview")
-    if mv:
-        mv.retarget(alias, host_opts)  # its tunnel is its own ssh: it must follow the headset too
-
-
-LINK = None  # the connector (frame_link.Link); None on the Frame itself
-
-# Installs and other changes in progress. Switching headsets waits for them: they
-# read the ssh settings step by step, so a switch could send the rest (or a failed
-# install's clean-up) to the other headset.
-_work_lock = threading.Lock()
-_work = [0]
-NOT_HEADSET_WORK = {"/api/steam-pipewire", "/api/devices", "/api/contact", "/api/contact/prompt", "/api/queue"}
-
-
-@contextlib.contextmanager
-def working(meant=None):
-    """Counts as running work. `meant`: the headset the page made this change for; if the
-    app has switched away from it, refuse (checked together with counting, so a switch
-    can't slip in between)."""
-    with _work_lock:
-        if LINK and meant and meant != LINK.active_device()["id"]:
-            raise Failure("Frame Control switched headsets; try again on this one", 409)
-        _work[0] += 1
-    try:
-        yield
-    finally:
-        with _work_lock:
-            _work[0] -= 1
-
-
-def busy_thread(fn, *args):
-    """A thread that counts as work from before it starts until it ends."""
-    with _work_lock:
-        _work[0] += 1
-
-    released = False
-
-    def release():
-        nonlocal released
-        with _work_lock:
-            if not released:
-                released = True
-                _work[0] -= 1
-
-    def run():
-        try:
-            fn(*args)
-        finally:
-            release()
-    try:
-        worker = threading.Thread(target=run, daemon=True)
-    except Exception:
-        release()
-        raise
-    start = worker.start
-
-    def start_counted():
-        try:
-            start()
-        except Exception:
-            release()
-            raise
-    worker.start = start_counted
-    return worker
-
-
-def agent_target():
-    """Stable identity and reviewable name for a human-approved agent action."""
-    device = LINK.active_device() if LINK else {"id": "local" if LOCAL else FRAME,
-                                               "name": "This headset" if LOCAL else FRAME}
-    return {"id": device["id"], "name": device["name"]}
 
 APPID = re.compile(r"^\d{1,10}$", re.ASCII)
 FLATPAK_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}$", re.ASCII)
 MAX_UPLOAD = 8 * 1024**3
 MAX_JSON = 1024**2
+MAX_ARTWORK_JSON = 17 * 1024**2  # 12 MiB image as base64 + JSON envelope
 
 # gamescope writes the PNG asynchronously; wait until its size stops changing.
 SCREENSHOT = r"""
@@ -245,68 +300,6 @@ done
 echo "gamescope did not write a screenshot" >&2
 exit 1
 """
-
-
-class Failure(Exception):
-    def __init__(self, message, status=502, apk=None):
-        super().__init__(message)
-        self.status = status
-        self.apk = apk
-
-
-# What ssh prints when it never reached the Frame, and what to tell the user
-# instead. Only ssh's own wording is matched, so a command that ran on the Frame
-# and failed keeps its real error.
-UNREACHABLE = [
-    (re.compile(r"Could not resolve hostname"),
-     "Can't find the Frame on the network. Check it's on and connected, or run Set Up Connection."),
-    (re.compile(r"port \d+: (Operation timed out|Connection timed out|Host is down|No route to host|"
-                r"Network is unreachable)"),
-     "The Frame isn't answering. It may be asleep, switched off, or on another network."),
-    (re.compile(r"[Tt]imed out talking to "),
-     "The Frame took too long to answer. It may be asleep or busy; try again."),
-    (re.compile(r"port \d+: Connection refused"),
-     "The Frame refused the connection. Check Developer Mode is still on."),
-    (re.compile(r"Permission denied \(publickey"),
-     "The Frame didn't accept this computer's SSH key. Set Up Connection pairs this computer with it "
-     "again (Developer Mode must be on)."),
-    # Before "Host key verification failed", which ssh prints after each of these.
-    (re.compile(r"No \S+ host key is known for "),
-     "The Frame's SSH identity isn't saved yet. Reconnecting saves it; or check and trust it on the Devices tab."),
-    (re.compile(r"REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed"),
-     "The Frame's SSH identity has changed: after SteamOS was reinstalled or reset, or a different device "
-     "answering at its address. Check the new key on the Devices tab before trusting it."),
-    (re.compile(r"kex_exchange_identification|Connection closed by .* port \d+|Connection reset by .* port \d+|"
-                r"Connection to \S+ closed by remote host|client_loop: send disconnect:|"
-                r"close - IO is still pending on closed socket"),
-     "The connection to the Frame dropped. Try again."),
-]
-
-
-def unreachable(message):
-    """The plain-language reason the Frame couldn't be reached, or None if it was."""
-    for pattern, friendly in UNREACHABLE:
-        if pattern.search(message):
-            return friendly
-    return None
-
-
-def error_body(message):
-    """A JSON error body and status; SSH connection failures become one clear offline message."""
-    friendly = unreachable(message)
-    if friendly:
-        return {"error": friendly, "offline": True, "detail": message}, 503
-    return {"error": message}, None
-
-
-# ---- Background jobs: installs that can outlast a request ------------------
-#
-# Flatpak and Android installs can take many minutes. The request starts the
-# work and returns a job id at once; the page polls /api/job for the outcome.
-
-JOB_TTL = 3600
-_jobs_lock = threading.Lock()
-_jobs = {}  # id -> {"label", "done", "error", "message", "result", "time"}
 
 
 _backfill = {"running": False, "last": 0.0}
@@ -351,283 +344,6 @@ def backfill_art(apps=(), titles=(), meant=None):
     return True
 
 
-def _prune_jobs_locked():
-    now = time.time()
-    for j in [j for j, v in _jobs.items() if v["done"] and now - v["time"] > JOB_TTL]:
-        del _jobs[j]
-
-
-def _new_job_locked(label, job_id=None, **fields):
-    _prune_jobs_locked()
-    now = time.time()
-    job = job_id or secrets.token_hex(8)
-    _jobs[job] = {"label": label, "done": False, "error": None, "message": None, "result": None, "time": now, **fields}
-    return job
-
-
-def _run_job(job, label, work, progress):
-    def report(stage, percent=None):
-        with _jobs_lock:
-            _jobs[job].update(stage=stage, percent=percent)
-
-    fields = {}
-    try:
-        result = work(report) if progress else work()
-        fields = {"message": result.get("message") or f"{label}: done", "result": result}
-    except (Failure, frame_android.FrameError) as e:
-        fields = {"error": unreachable(str(e)) or str(e)}
-        frame_telemetry.diagnostic(f"job {label.split()[0]}", e)
-    except SourceError as e:  # already user-readable, and about a store, not the Frame
-        fields = {"error": str(e)}
-    except Exception as e:
-        fields = {"error": f"{type(e).__name__}: {e}"}
-        frame_telemetry.diagnostic(f"job {label.split()[0]}", e)
-    finally:
-        with _jobs_lock:
-            _jobs[job].update(fields, done=True, time=time.time())
-
-
-def start_job(label, work, progress=False, *, request_id=None, request=None):
-    """Run work() in the background. It returns a dict with a "message"."""
-    with _jobs_lock:
-        if request_id is not None:
-            _prune_jobs_locked()
-            existing = _jobs.get(request_id)
-            if existing:
-                if existing.get('_request') != request:
-                    raise Failure('This plugin request ID was already used for a different change', 409)
-                return {"message": f"{label}…", "job": request_id}
-        job = _new_job_locked(label, job_id=request_id,
-                              **({'_request': request} if request_id is not None else {}))
-    try:
-        busy_thread(_run_job, job, label, work, progress).start()
-    except Exception as error:
-        # The panel reserves its request ID before POSTing. Retain a terminal
-        # result for Check result instead of an unstarted job that runs forever.
-        with _jobs_lock:
-            _jobs[job].update(error=f'Could not start background job: {error}',
-                              done=True, time=time.time())
-        raise
-    return {"message": f"{label}…", "job": job}
-
-
-# ---- The install queue: Android games and apps, one after another ----------
-#
-# Installs from the Android store, Import from my Quest and My Meta library each copy
-# a game into a Lepton instance, and each refuses to start while another is running.
-# Queued, the page can line up several: one worker runs them in order, each as a
-# normal job (/api/job) that reads "queued" until its turn. A queued install can be
-# removed until it starts; each runs on the headset it was queued for, or not at all.
-
-_queue = []  # [job, label, work, progress, headset id], in order; the running one is not here
-_queue_state = {"worker": False, "running": None}
-
-
-def _restage_locked():
-    ahead = 1 if _queue_state["running"] else 0
-    for i, (job, *_) in enumerate(_queue):
-        n = ahead + i
-        _jobs[job]["stage"] = f"Queued: {n} install{'' if n == 1 else 's'} before it" if n else "Queued: next"
-
-
-def queue_job(label, work, progress=False):
-    """Like start_job, but runs after every install queued before it."""
-    device = LINK.active_device()["id"] if LINK else None
-    with _jobs_lock:
-        job = _new_job_locked(label, queued=True, stage=None, percent=None)
-        _queue.append([job, label, work, progress, device])
-        _restage_locked()
-        ahead = len(_queue) - 1 + (1 if _queue_state["running"] else 0)
-        start, _queue_state["worker"] = not _queue_state["worker"], True
-    if start:
-        try:
-            threading.Thread(target=_drain_queue, daemon=True).start()
-        except Exception as error:
-            with _jobs_lock:
-                _queue[:] = [q for q in _queue if q[0] != job]
-                _jobs[job].update(error=f"Could not start install queue worker: {error}",
-                                  queued=False, stage=None, done=True, time=time.time())
-                if not _queue and not _queue_state["running"]:
-                    _queue_state["worker"] = False
-                _restage_locked()
-            raise
-    return {"message": f"{label}: queued, {ahead} before it" if ahead else f"{label}…", "job": job, "queued": ahead}
-
-
-def _drain_queue():
-    while True:
-        with _jobs_lock:
-            if not _queue:
-                _queue_state.update(worker=False, running=None)
-                return
-            job, label, work, progress, device = _queue.pop(0)
-            _queue_state["running"] = job
-            _jobs[job].update(queued=False, stage=None)
-            _restage_locked()
-
-        def guarded(*report, work=work, device=device):
-            with working(device):  # refused if the app switched headsets since it was queued
-                return work(*report)
-        _run_job(job, label, guarded, progress)
-
-
-def install_queue():
-    """The running install and those waiting, in order."""
-    with _jobs_lock:
-        ids = ([_queue_state["running"]] if _queue_state["running"] else []) + [q[0] for q in _queue]
-        return {"jobs": [{"job": j, "label": _jobs[j]["label"], "queued": bool(_jobs[j].get("queued")),
-                          "stage": _jobs[j].get("stage"), "percent": _jobs[j].get("percent")}
-                         for j in ids if j in _jobs]}
-
-
-def queue_action(body):
-    """{"action": "remove", "job"}: take a waiting install out of the queue."""
-    if body.get("action") != "remove":
-        raise Failure("unknown action", 400)
-    job = body.get("job")
-    with _jobs_lock:
-        for i, q in enumerate(_queue):
-            if q[0] == job:
-                del _queue[i]
-                _jobs[job].update(done=True, queued=False, cancelled=True, stage=None, time=time.time(),
-                                  error="Removed from the install queue")
-                _restage_locked()
-                return {"message": f"Removed {_jobs[job]['label']} from the install queue"}
-    raise Failure("that install isn't waiting in the queue (it may have started or finished)", 409)
-
-
-def job_status(query):
-    with _jobs_lock:
-        job = _jobs.get((parse_qs(query).get("id") or [""])[0])
-        snapshot = job and {k: v for k, v in job.items() if k not in ("time", "_request")}
-    if not snapshot:
-        raise Failure("no such job (the app may have restarted)", 404)
-    return snapshot
-
-
-def ensure_master():
-    """Make sure the connection to the headset is up, or being tried (frame_link.Link.ensure)."""
-    if LINK:
-        LINK.ensure()
-
-
-def openssh_failure(tool, result, text=True):
-    """A failed ssh/scp result, preserving whether OpenSSH itself lost the link."""
-    def output(value):
-        return (value or "") if text else (value or b"").decode(errors="replace")
-
-    stderr, stdout = output(result.stderr), output(result.stdout)
-    fallback = (frame_host.ssh_exit_message(result.returncode) if tool == "ssh"
-                else f"{tool} exited {result.returncode}")
-    failure = Failure(strip_ansi(stderr or stdout).strip() or fallback)
-    failure.stdout = stdout
-    if frame_host.ssh_link_failed(result.returncode, strip_ansi(stderr), stdout):
-        frame_host.link_failure(failure)
-    return failure
-
-
-_WINDOWS_SSH_DROPPED = re.compile(r"^(?:client_loop: send disconnect:|"
-                                  r"close - IO is still pending on closed socket\.)", re.M)
-
-
-def _retryable_windows_ssh(result):
-    """Whether Windows OpenSSH lost the connection, rather than the remote command failing."""
-    if not frame_host.WINDOWS or result.returncode == 0:
-        return False
-    text = result.stderr or result.stdout or ""
-    if isinstance(text, bytes):
-        text = text.decode(errors="replace")
-    return bool(_WINDOWS_SSH_DROPPED.search(strip_ansi(text)))
-
-
-def _run_retryable_ssh(command, **kwargs):
-    """Retry one Windows connection drop. Only use for operations safe to restart.
-    command() builds the argv from the current route, so the retry follows a new address
-    the connector picked; it is never retried on a different headset."""
-    route_gen = LINK.gen if LINK else None
-    alias = FRAME
-    result = frame_host.run_ssh(command(), **kwargs)
-    if not _retryable_windows_ssh(result):
-        return result
-    if LINK:
-        error = result.stderr or result.stdout or "The connection dropped"
-        if isinstance(error, bytes):
-            error = error.decode(errors="replace")
-        LINK.lost(strip_ansi(error), route_gen)
-        ensure_master()
-    if FRAME != alias:
-        return result  # switched headsets meanwhile: the first failure stands
-    return frame_host.run_ssh(command(), **kwargs)
-
-
-def ssh(remote, *, stdin=None, timeout=30, text=True, route=None, retry=False):
-    # Long-lived helper delivery/cleanup owns an immutable command prefix. It
-    # must not reconnect through the currently selected headset after a switch.
-    route_gen = LINK.gen if LINK and route is None else None
-    alias = route[-1] if route is not None else FRAME
-    try:
-        if route is None:
-            ensure_master()
-        # Never let ssh inherit our stdin: under the app it's the pipe held open for
-        # --exit-on-eof, and Windows' ssh.exe waits on it forever.
-        feed = {"input": stdin} if stdin is not None else {"stdin": subprocess.DEVNULL}
-        run = dict(capture_output=True, **feed, text=text, encoding="utf-8" if text else None,
-                   errors="replace" if text else None, timeout=timeout)
-        if retry and route is None:
-            r = _run_retryable_ssh(lambda: [*SSH, FRAME, remote], **run)
-        else:
-            r = frame_host.run_ssh([*(route if route is not None else [*SSH, FRAME]), remote], **run)
-    except subprocess.TimeoutExpired:
-        raise frame_host.link_failure(Failure(f"Timed out talking to {alias}"))
-    if r.returncode != 0:
-        err = (r.stderr or r.stdout) if text else (r.stderr or r.stdout).decode(errors="replace")
-        if r.returncode == 255 and repair_ssh_config(err):
-            return ssh(remote, stdin=stdin, timeout=timeout, text=text, route=route, retry=retry)
-        stderr = (r.stderr if text else (r.stderr or b"").decode(errors="replace")) or ""
-        stdout = (r.stdout if text else (r.stdout or b"").decode(errors="replace")) or ""
-        if r.returncode == 255 and LINK and route is None and (
-                unreachable(err) or frame_host.ssh_link_failed(r.returncode, strip_ansi(stderr), stdout)):
-            LINK.lost(err, route_gen)  # ssh itself failed: the connector reconnects
-        raise openssh_failure("ssh", r, text)
-    return r.stdout
-
-
-_config_repaired = False
-
-
-def repair_ssh_config(err):
-    """Windows' OpenSSH refused ~/.ssh/config for its ACL: give the file a private one,
-    once per run. -> True if it did, so the command is worth retrying."""
-    global _config_repaired
-    if _config_repaired or not frame_host.WINDOWS or frame_host.BAD_PERMISSIONS not in err:
-        return False
-    # ssh doubles the backslashes: "C:\\Users\\me/.ssh/config"
-    named = re.sub(r"[\\/]+", "/", err.split(frame_host.BAD_PERMISSIONS, 1)[1].splitlines()[0].strip())
-    config = frame_devices.ssh_config()
-    if not named.lower().endswith("/" + config.name.lower()):
-        return False  # a key or another file: not ours to rewrite
-    _config_repaired = True
-    try:
-        if frame_devices.repair_permissions(config):
-            print(f"Gave {config} a private ACL: ssh refused it ({named})", file=sys.stderr)
-            return True
-    except OSError as e:
-        print(f"Couldn't repair {config}'s permissions: {e}", file=sys.stderr)
-    return False
-
-
-def strip_ansi(s):
-    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]|\r", "", s)
-
-
-def terminal(argv):
-    """Open a terminal window running argv (for anything needing a password)."""
-    try:
-        return frame_host.open_terminal(argv)
-    except frame_host.HostError as e:
-        raise Failure(str(e), 500)
-
-
 # ---- actions ---------------------------------------------------------------
 
 def _parse_remote_dict(raw, what="headset"):
@@ -640,15 +356,42 @@ def _parse_remote_dict(raw, what="headset"):
     return parsed
 
 
-def status(_body):
-    s = _parse_remote_dict(ssh("python3 -", stdin=(HERE / "frame_status.py").read_text(encoding="utf-8"), timeout=20))
-    osr = s.get("os")
+def _read_status(**options):
+    return _parse_remote_dict(ssh("python3 -", stdin=(HERE / "frame_status.py").read_text(encoding="utf-8"),
+                                  timeout=20, **options))
+
+
+def _public_status(sample):
+    osr = sample.get("os")
     if isinstance(osr, dict):
         # The headset's hash is for usage statistics only; the page and MCP clients don't get it.
         frame_telemetry.frame_seen(osr.get("build"), osr.get("version"), osr.pop("headset", None),
                                    len(LINK.reg.devices()) if LINK else None)
         frame_report.frame.update(build=osr.get("build"), version=osr.get("version"))
-    return s
+    return sample
+
+
+def status(_body):
+    return _public_status(_read_status())
+
+
+def attempt_status(device_id, status_id):
+    """Read on the requested attempt without borrowing a later attempt's SSH master."""
+    link = LINK
+    route = link.status_route(device_id, status_id) if link else None
+    if not route:
+        return {"stale": True}
+    alias, opts = route
+    command = (*MUX_BASE, "-o", "ControlPath=none", *opts, *SSH_TAIL, alias)
+    try:
+        sample = _read_status(route=command)
+    except Failure:
+        if link is LINK and link.status_route(device_id, status_id) == route:
+            raise
+        return {"stale": True}
+    if link is not LINK or link.status_route(device_id, status_id) != route:
+        return {"stale": True}
+    return {"status_id": status_id, "sample": _public_status(sample)}
 
 
 def decky(body):
@@ -1028,18 +771,6 @@ def stream_command(query):
 # Recordings of the headset view with its sound, and Steam's own clips, saved as .mp4
 # in ~/Videos/SteamFrame (frame_clips.py has the commands and the Frame-side half).
 
-def fetch_file(remote, local):
-    """Copy one file from the Frame (a path relative to its home) to `local`."""
-    ensure_master()
-    try:
-        # Modern scp uses SFTP, so the remote path isn't parsed by a shell. -p keeps its time.
-        r = frame_host.run_ssh(["scp", "-p", *SSH[1:], f"{FRAME}:{remote}", str(local)], capture_output=True,
-                               stdin=subprocess.DEVNULL, text=True, encoding="utf-8", errors="replace", timeout=3600)
-    except subprocess.TimeoutExpired:
-        raise Failure(f"Copying {Path(remote).name} timed out")
-    if r.returncode != 0:
-        raise openssh_failure("scp", r)
-
 
 def _record_channel(command, stderr):
     ensure_master()
@@ -1387,498 +1118,6 @@ def set_volume(body):
     return {"message": "Volume updated"}
 
 
-# The headset desktop's session bus. Verified 2026-09-25 (SteamOS 0.3.0 vr, build
-# 20260922): the headset desktop is a nested Plasma Wayland session inside
-# gamescope with its own D-Bus bus, and wl-copy/xclip are not installed. Klipper
-# (org.kde.klipper, served by plasmashell) is reachable with qdbus6, so borrow
-# plasmashell's bus address. Same as scripts/paste-to-frame.sh.
-DESKTOP_BUS = r"""pid=$(pgrep -u "$(id -u)" -x plasmashell | head -n 1)
-if [ -z "$pid" ]; then
-  echo "The headset's desktop isn't open (plasmashell is not running). Open the desktop in the headset, then try again." >&2
-  exit 2
-fi
-bus=$(tr '\0' '\n' < "/proc/$pid/environ" | sed -n 's/^DBUS_SESSION_BUS_ADDRESS=//p')
-"""
-# Runs on the Frame, clipboard text on stdin.
-PASTE = r"""set -u
-text=$(cat; printf x); text=${text%x}
-""" + DESKTOP_BUS + r"""if DBUS_SESSION_BUS_ADDRESS=$bus qdbus6 org.kde.klipper /klipper \
-     org.kde.klipper.klipper.setClipboardContents "$text" >/dev/null; then
-  echo "copied via Klipper (${#text} chars)"
-else
-  echo "Klipper call failed (bus: ${bus:-none})" >&2
-  exit 2
-fi
-"""
-DESKTOP_CLOSED = "plasmashell is not running"  # what PASTE and COPY say when the headset's desktop isn't open
-# base64 keeps the script intact through every local shell's quoting rules.
-PASTE_CMD = 'bash -c "$(echo %s | base64 -d)"' % base64.b64encode(PASTE.encode()).decode()
-
-# The other way: Klipper's getClipboardContents, printed by qdbus6 with a newline
-# after it, sent back as base64 so no shell or console encoding touches it.
-# Not tested on a headset: the method is Klipper's, the same interface PASTE uses.
-CLIPBOARD_LIMIT = 1_000_000  # bytes of UTF-8, about a 500-page book
-CLIPBOARD_TOO_BIG = "too much to copy"
-COPY = r"""set -u
-""" + DESKTOP_BUS + r"""out=$(mktemp) || exit 2
-trap 'rm -f "$out"' EXIT
-if ! DBUS_SESSION_BUS_ADDRESS=$bus qdbus6 org.kde.klipper /klipper \
-     org.kde.klipper.klipper.getClipboardContents >"$out"; then
-  echo "Klipper call failed (bus: ${bus:-none})" >&2
-  exit 2
-fi
-if [ "$(wc -c <"$out")" -gt %d ]; then
-  echo "The headset's clipboard holds %s (over 1 MB). Copy less, or send it as a file." >&2
-  exit 3
-fi
-base64 -w 0 <"$out"
-""" % (CLIPBOARD_LIMIT + 1, CLIPBOARD_TOO_BIG)
-COPY_CMD = 'bash -c "$(echo %s | base64 -d)"' % base64.b64encode(COPY.encode()).decode()
-# Klipper's text for an image it holds, e.g. "▨ 640x480 32bpp" (HistoryImageItem::text in
-# Klipper's source; not seen on a headset).
-KLIPPER_IMAGE = re.compile(r"▨ \d+x\d+ \d+bpp")
-CLIPBOARD_EMPTY = "The headset's clipboard is empty"
-
-
-def desktop_failure(e):
-    """The headset's desktop being closed is the person's to change, not a fault: a 409 isn't reported as one."""
-    if DESKTOP_CLOSED in str(e):
-        return Failure(str(e), 409)
-    if CLIPBOARD_TOO_BIG in str(e):
-        return Failure(str(e), 413)
-    return None
-
-
-def headset_clipboard():
-    """The text on the headset desktop's clipboard. Never logged: it can hold anything."""
-    try:
-        out = ssh(COPY_CMD, timeout=30)
-    except Failure as e:
-        raise desktop_failure(e) or e from None
-    try:
-        text = base64.b64decode(out.strip(), validate=True).decode("utf-8")
-    except (ValueError, UnicodeDecodeError):
-        raise Failure("The headset's clipboard couldn't be read as text", 502) from None
-    text = text[:-1] if text.endswith("\n") else text  # qdbus6's newline, not the clipboard's
-    if KLIPPER_IMAGE.fullmatch(text):
-        raise Failure("The headset's clipboard holds an image. Only text can be copied.", 400)
-    if not text:
-        raise Failure(CLIPBOARD_EMPTY + " (or holds something other than text)", 400)
-    return text
-
-
-def clipboard(body):
-    if body.get("read") is True:
-        # The page puts it on the clipboard where it runs (the app, or the iPhone).
-        text = headset_clipboard()
-        return {"text": text, "message": f"Copied {len(text):,} characters from the headset's clipboard"}
-    if body.get("toComputer") is True:
-        if LOCAL:
-            raise Failure("This server runs on the headset: copy from the Frame Control app instead", 400)
-        text = headset_clipboard()
-        try:
-            frame_host.set_clipboard_text(text)
-        except frame_host.HostError as e:
-            raise Failure(str(e), 500)
-        return {"message": f"Copied {len(text):,} characters from the headset to this computer's clipboard"}
-    if body.get("fromMac") or body.get("fromComputer"):
-        try:
-            text = frame_host.clipboard_text()
-        except frame_host.HostError as e:
-            raise Failure(str(e), 500)
-        if not text:
-            raise Failure("The clipboard is empty (or holds something other than text)", 400)
-    else:
-        text = body.get("text")
-        if not isinstance(text, str) or not text:
-            raise Failure("nothing to send", 400)
-    try:
-        return {"message": ssh(PASTE_CMD, stdin=text, timeout=30).strip()}
-    except Failure as e:
-        raise desktop_failure(e) or e from None
-
-
-# ---- keyboard and pointer (KDE Connect on the Frame, see frame_input_agent.py) ----
-
-INPUT_FLAGS = ("singleclick", "doubleclick", "middleclick", "rightclick", "singlehold", "singlerelease",
-               "scroll", "ctrl", "alt", "shift", "super")
-INPUT_MOVE_LIMIT = 2000  # pixels per event
-INPUT_TEXT_LIMIT = 500  # characters per event
-INPUT_BATCH_LIMIT = 200  # events per request
-
-
-def input_event(event):
-    """Validate text/tap input and physical Linux key press/release events."""
-    if not isinstance(event, dict):
-        raise Failure("each input event must be an object", 400)
-    out = {}
-    for name in ("dx", "dy"):
-        value = event.get(name)
-        if value is None:
-            continue
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise Failure(f"{name} must be a number", 400)
-        out[name] = max(-INPUT_MOVE_LIMIT, min(INPUT_MOVE_LIMIT, round(float(value), 2)))
-    for name in INPUT_FLAGS:
-        if event.get(name) is True:
-            out[name] = True
-    key = event.get("key")
-    if key is not None:
-        if not isinstance(key, str) or not 0 < len(key) <= INPUT_TEXT_LIMIT:
-            raise Failure(f"key must be text of 1 to {INPUT_TEXT_LIMIT} characters", 400)
-        out["key"] = key
-    special = event.get("specialKey")
-    if special is not None:
-        # KDE Connect's numbering: 1 Backspace … 14 Escape, 21-32 F1-F12.
-        if isinstance(special, bool) or not isinstance(special, int) or not 1 <= special <= 32:
-            raise Failure("specialKey must be a whole number from 1 to 32", 400)
-        out["specialKey"] = special
-    if "keyCode" in event:
-        code = event["keyCode"]
-        if isinstance(code, bool) or not isinstance(code, int) or not 0 < code < 768:
-            raise Failure("keyCode must be a Linux key code", 400)
-        if not isinstance(event.get("down"), bool):
-            raise Failure("keyCode needs a boolean down state", 400)
-        if "key" in out or "specialKey" in out or any(out.get(m) for m in ("ctrl", "alt", "shift", "super")):
-            raise Failure("keyCode cannot also contain text, specialKey or modifier flags", 400)
-        out.update(keyCode=code, down=event["down"])
-    if not set(out) - {"ctrl", "alt", "shift", "super"}:
-        raise Failure("input event has nothing to do", 400)
-    return out
-
-
-def input_client():
-    """A stable id for this device, so KDE Connect on the Frame keeps its pairing apart.
-
-    The iPhone app passes one (FRAME_CLIENT). A computer makes one the first time
-    and keeps it: host names alone can clash (desk.home and desk.office).
-    """
-    if os.environ.get("FRAME_CLIENT"):
-        return os.environ["FRAME_CLIENT"]
-    if LOCAL:
-        return DEVICE
-    path = frame_host.data_dir("input-client-id")
-    try:
-        saved = path.read_text(encoding="utf-8", errors="replace").strip()
-        if re.fullmatch(r"[A-Za-z0-9_-]{4,64}", saved):
-            return saved
-    except OSError:
-        pass
-    made = (re.sub(r"[^A-Za-z0-9-]", "", INPUT_NAME)[:24] or "computer") + "-" + secrets.token_hex(4)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(made, encoding="utf-8")
-    except OSError:
-        pass  # still works this time; it pairs again next time
-    return made
-
-
-# KDE Connect for the Frame, as Frame Control ships it (frame/kdeconnect/NOTICE.md).
-KDECONNECT = HERE.parent / "frame" / "kdeconnect"
-KDECONNECT_HOME = ".local/share/frame-control/kdeconnect"
-
-
-def kdeconnect_packages():
-    """[(file, sha256), ...] from frame/kdeconnect/packages.json; [] if it's missing."""
-    try:
-        manifest = json.loads((KDECONNECT / "packages.json").read_text(encoding="utf-8"))
-        if not isinstance(manifest, dict) or not isinstance(manifest.get("packages"), list):
-            return []
-        out = []
-        for p in manifest["packages"]:
-            if not isinstance(p, dict):
-                return []
-            name, sha = p.get("file"), p.get("sha256")
-            if not isinstance(name, str) or not name or "/" in name or "\\" in name or name in (".", ".."):
-                return []
-            if not isinstance(sha, str) or not sha:
-                return []
-            out.append((name, sha))
-        return out
-    except (OSError, ValueError, KeyError, TypeError):
-        return []
-
-
-def kdeconnect_stamp(packages):
-    """What the agent writes once these are unpacked (frame_input_agent.stamp)."""
-    return "".join(f"{sha}  {name}\n" for name, sha in packages)
-
-
-def file_sha256(path):
-    digest = hashlib.sha256()
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
-class InputAgent:
-    """frame_input_agent.py running on the Frame, fed events over one long-lived ssh.
-
-    Before starting it, copies KDE Connect to the Frame if it isn't there yet. The
-    agent unpacks it, pairs, and reports its state ({"state": "off" | "installing" |
-    "starting" | "pairing" | "ready" | "error"}).
-    """
-
-    def __init__(self, source=HERE / "frame_input_agent.py", packages=None):
-        self.source, self.proc, self.lock, self.write_lock = source, None, threading.Lock(), threading.Lock()
-        self.packages = kdeconnect_packages() if packages is None else packages
-        # generation counts stop()s; launching is the generation a launch is under way for.
-        self.status, self.launching, self.generation = {"state": "off"}, None, 0
-        # Each launch thread retains its owner through delivery, retry and late
-        # cleanup, even when a new generation starts concurrently.
-        self._launch_local = threading.local()
-
-    def delivery_ssh(self, command, **kwargs):
-        context = getattr(self._launch_local, "context", None)
-        if context:
-            with self.lock:
-                if self.generation != context[0]:
-                    raise Failure("stopped")
-            return ssh(command, route=context[1], **kwargs)
-        return ssh(command, **kwargs)
-
-    def command(self, folder=""):
-        # Raw base64 for the touch helper exceeds Windows' command-line limit.
-        # Keep stdin available for the long-lived stream of input events.
-        code = base64.b64encode(zlib.compress(self.source.read_bytes())).decode()
-        client = input_client()
-        return ("python3 -u -c " + shlex.quote(
-            f"import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('{code}')),'frame_input_agent','exec'))")
-            + f" {shlex.quote(client)} {shlex.quote(INPUT_NAME)} {shlex.quote(folder)}"
-            + f" {shlex.quote(json.dumps(self.packages, separators=(',', ':')))}")
-
-    def deliver(self, report, force=False):
-        """Where the agent finds the packages on the Frame, copying them there first if needed.
-
-        On the Frame itself (the iPhone app) they came with the bundle. Otherwise they
-        go over the SSH connection, unless the Frame already has them unpacked (`force`:
-        the agent found it didn't after all).
-        """
-        if LOCAL:
-            return str(KDECONNECT / "packages")
-        if not self.packages:
-            return ""  # nothing to copy (the agent says so if it needed them)
-        if not force:
-            # Bytes, so Windows doesn't turn the stamp's line ends into CRLF.
-            have = self.delivery_ssh(f"{{ test -x /usr/lib/kdeconnectd || cmp -s - {KDECONNECT_HOME}/root/.frame-control-packages; }}"
-                       " && echo yes || true", stdin=kdeconnect_stamp(self.packages).encode(), text=False, timeout=20)
-            if have.strip() == b"yes":
-                return ""
-        # A folder of its own: a cancelled start's agent may still be cleaning up another.
-        folder = f"{KDECONNECT_HOME}/incoming/{secrets.token_hex(8)}"
-        try:
-            self.delivery_ssh(f"mkdir -p {folder}", timeout=20)
-            for name, sha in self.packages:
-                path = KDECONNECT / "packages" / name
-                if not path.is_file() or file_sha256(path) != sha:
-                    raise Failure(f"{name} is missing or damaged in this copy of Frame Control"
-                                  " (a build runs app/build/fetch-deps.js to add it)", 500)
-                report(f"Copying KDE Connect to the Frame ({name.rsplit('-', 3)[0]})")
-                quoted = shlex.quote(name)
-                self.delivery_ssh(f"cd {folder} && cat > {quoted}.part && mv {quoted}.part {quoted}",
-                    stdin=path.read_bytes(), text=False, timeout=600)
-        except (Failure, OSError):
-            self.discard(folder)  # a partial copy is no use to anyone
-            raise
-        return f"~/{folder}"
-
-    def discard(self, folder):
-        """Remove a copy no agent will take over (best effort; agents tidy up old ones too)."""
-        folder = folder.removeprefix("~/")
-        if re.fullmatch(rf"{re.escape(KDECONNECT_HOME)}/incoming/[0-9a-f]+", folder) and not LOCAL:
-            try:
-                context = getattr(self._launch_local, "context", None)
-                ssh(f"rm -rf {shlex.quote(folder)}", timeout=20, **({"route": context[1]} if context else {}))
-            except (Failure, OSError):
-                pass  # never let tidying up get in the way of reporting and retrying
-
-    def start(self):
-        with _route_lock, self.lock:
-            if self.launching == self.generation or (self.proc and self.proc.poll() is None):
-                return
-            # (A launch from before a stop() may still be finishing; it ends itself.)
-            self.launching, self.status = self.generation, {"state": "starting"}
-            generation = self.generation
-            route = tuple([*SSH, FRAME])
-
-        def run():
-            self._launch_local.context = (generation, route)
-            try:
-                self._launch(generation)
-            finally:
-                del self._launch_local.context
-        try:
-            threading.Thread(target=run, daemon=True).start()
-        except Exception:
-            with self.lock:
-                if self.launching == generation:
-                    self.launching = None
-                if self.generation == generation:
-                    self.status = {"state": "error", "message": "Couldn't start the input worker"}
-            raise
-
-    def _launch(self, generation, force=False):
-        try:
-            self._launch_once(generation, force)
-        except Exception as e:  # whatever went wrong, never leave it stuck "starting"
-            with self.lock:
-                if self.launching == generation:
-                    self.launching = None
-                if self.generation == generation and self.status.get("state") in ("starting", "installing"):
-                    self.status = {"state": "error", "message": f"Couldn't start the keyboard and trackpad: {e}"}
-
-    def _launch_once(self, generation, force):
-        previous = getattr(self._launch_local, "context", None)
-        if previous is None:  # direct synchronous callers, including offline probes
-            with _route_lock, self.lock:
-                self._launch_local.context = (generation, tuple([*SSH, FRAME]))
-        try:
-            self._launch_routed(generation, force, self._launch_local.context[1])
-        finally:
-            if previous is None:
-                del self._launch_local.context
-
-    def _launch_routed(self, generation, force, route):
-        def report(message):
-            with self.lock:
-                if self.generation == generation:
-                    self.status = {"state": "installing", "message": message}
-        folder = ""
-        errors = None
-        try:
-            errors = tempfile.TemporaryFile()
-            with self.lock:
-                if self.generation != generation:
-                    raise Failure("stopped")
-            ensure_master()
-            with self.lock:
-                if self.generation != generation:
-                    raise Failure("stopped")
-            folder = self.deliver(report, force)
-            with self.lock:
-                stopped = self.generation != generation
-                command = [*route, self.command(folder)] if not stopped else None
-            if stopped:  # turned off while copying
-                raise Failure("stopped")
-            proc = subprocess.Popen(command, stdin=subprocess.PIPE,
-                                    stdout=subprocess.PIPE, stderr=errors)
-        except (Failure, OSError) as e:
-            if errors is not None:
-                errors.close()
-            self.discard(folder)  # no agent will take the copy over
-            message = str(e)
-            friendly = unreachable(message)
-            with self.lock:
-                if self.launching == generation:
-                    self.launching = None
-                if self.generation == generation:
-                    self.status = {"state": "error", "message": friendly or message,
-                                   **({"offline": True} if friendly else {})}
-            return
-        _live_tunnels.add(proc)
-        with self.lock:
-            if self.launching == generation:
-                self.launching = None
-            stale = self.generation != generation
-            if not stale:
-                self.proc = proc
-        if stale:  # turned off meanwhile
-            self.close(proc)
-        try:
-            wanted, heard = self._watch(proc, errors, retry=not force)
-        finally:
-            errors.close()
-        if not heard:
-            # The agent never started (or was stopped first), so it can't tidy the copy up.
-            self.discard(folder)
-        if wanted and not force:
-            # It needed the packages after all (another device changed what's
-            # installed after we looked): copy them and start once more.
-            with self.lock:
-                # Unless a start() already took over (it launches, and copies if still needed).
-                if self.proc is not proc or self.generation != generation or self.launching is not None:
-                    return
-                self.proc, self.launching, self.status = None, generation, {"state": "starting"}
-            self._launch(generation, force=True)
-
-    def _watch(self, proc, errors, retry=False):
-        """Follow the agent's status until it exits. Returns whether it asked for the
-        packages (`retry`: the caller will send them, so that isn't an error yet), and
-        whether it said anything at all (then it holds its copy and tidies it up)."""
-        wanted = heard = False
-        for line in proc.stdout:
-            try:
-                status = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(status, dict) and isinstance(status.get("state"), str):
-                heard = True
-                if status["state"] == "need-packages":
-                    wanted = True
-                    continue
-                with self.lock:
-                    if self.proc is proc:
-                        self.status = status
-        proc.wait()
-        _live_tunnels.discard(proc)
-        try:
-            errors.seek(0)
-            detail = strip_ansi(errors.read().decode(errors="replace")).strip()
-        except OSError:
-            detail = ""
-        with self.lock:
-            if self.proc is proc and self.status.get("state") != "error" and not (wanted and retry):
-                message = detail.splitlines()[-1] if detail else "The connection to the Frame ended"
-                if wanted:
-                    message = "KDE Connect didn't reach the Frame"
-                friendly = unreachable(message)
-                self.status = {"state": "error", "message": friendly or message, **({"offline": True} if friendly else {})}
-        return wanted, heard
-
-    def send(self, events):
-        """Forward events if the agent is ready; start it if it isn't running.
-
-        Returns the state, with "sent" saying whether the events went; if not,
-        the page keeps them and sends them again once the state is "ready".
-        """
-        with self.write_lock:
-            with self.lock:
-                proc, ready = self.proc, self.status.get("state") == "ready"
-            sent = False
-            start = not (proc and proc.poll() is None)
-            if not start and ready and events:
-                try:
-                    proc.stdin.write((json.dumps(events) + "\n").encode())
-                    proc.stdin.flush()
-                    sent = True
-                except (BrokenPipeError, OSError, ValueError):
-                    pass  # _watch reports how it ended
-        # start() captures the route under _route_lock. Never acquire that lock
-        # under write_lock: route() takes them in the opposite order to stop us.
-        if start:
-            self.start()
-        with self.lock:
-            return {**self.status, "sent": sent}
-
-    def stop(self):
-        with self.write_lock:
-            with self.lock:
-                proc, self.proc, self.status = self.proc, None, {"state": "off"}
-                self.generation += 1
-            if proc and proc.poll() is None:
-                self.close(proc)
-
-    def close(self, proc):
-        try:
-            proc.terminate()
-        except OSError:
-            pass
-
-
-_input = InputAgent()
-
-
 def licenses():
     """The notices and licence texts for what Frame Control ships (the About dialog)."""
     found = [("Third-party notices", HERE.parent / "THIRD_PARTY_NOTICES.md"), ("KDE Connect for the Frame", KDECONNECT / "NOTICE.md"),
@@ -1893,377 +1132,76 @@ def licenses():
     return notices
 
 
-# KDE Connect's specialKey numbers -> Linux key codes (KEY_BACKSPACE, KEY_TAB, ...).
-PAD_KEYS = {1: 14, 2: 15, 4: 105, 5: 103, 6: 106, 7: 108, 8: 104, 9: 109, 10: 102, 11: 107, 12: 28, 13: 111, 14: 1,
-            **{21 + i: code for i, code in enumerate([59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 87, 88])}}
-PAD_MODS = (("ctrl", 29), ("alt", 56), ("shift", 42), ("super", 125))
-PAD_CLICKS = {"singleclick": "left", "rightclick": "right", "middleclick": "middle"}
-PAD_NOTCH = 15  # scroll units for one wheel notch
+FLATHUB_REPO_URL = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+FLATPAK_NO_MATCH = re.compile(r"(?i)Nothing matches .+ in remote|No remote refs found")
+FLATPAK_ALTERNATIVES = {
+    "com.discordapp.Discord": "Try Vesktop (dev.vencord.Vesktop), Discord in Chromium/Firefox, or the Discord Android APK.",
+    "tv.plex.PlexHTPC": "Try Plex in Chromium/Firefox, the Plex Android APK, Jellyfin Desktop (org.jellyfin.JellyfinDesktop), or FramePlayerX.",
+    "tv.plex.PlexDesktop": "Try Plex in Chromium/Firefox, the Plex Android APK, Jellyfin Desktop (org.jellyfin.JellyfinDesktop), or FramePlayerX.",
+    "com.spotify.Client": "Try Spotify in Chromium/Firefox (open.spotify.com) or the Spotify Android APK.",
+    "com.google.Chrome": "Try Chromium (org.chromium.Chromium) or Firefox (org.mozilla.firefox).",
+    "com.microsoft.Edge": "Try Chromium (org.chromium.Chromium) or Firefox (org.mozilla.firefox).",
+    "com.obsproject.Studio": "Try Steam's built-in Game Recording or Frame Control's capture tools.",
+    "com.slack.Slack": "Try Slack in Chromium/Firefox or the Slack Android APK.",
+    "us.zoom.Zoom": "Try Zoom in Chromium/Firefox or the Zoom Android APK.",
+    "com.valvesoftware.Steam": "Steam is already built into SteamOS on the Frame.",
+}
+# Verified x86_64-only on Flathub; used only as a fallback classifier when remote-info is inconclusive
+# and `flatpak install` subsequently fails with a missing-ref error.
+FLATPAK_KNOWN_X86_64_ONLY = frozenset((
+    "com.discordapp.Discord",
+    "tv.plex.PlexHTPC",
+    "tv.plex.PlexDesktop",
+    "com.spotify.Client",
+    "com.microsoft.Edge",
+    "com.obsproject.Studio",
+    "com.slack.Slack",
+    "us.zoom.Zoom",
+    "com.valvesoftware.Steam",
+))
 
 
-def typed_in_kde(events):
-    """Whether these events must go the KDE Connect way: they hold an accent or emoji, or
-    earlier ones are queued, being sent or still being typed there (typing must stay in
-    order, so it can't be split between the two ways)."""
-    with _kde_lock:
-        waiting = bool(_kde_queue) or time.time() < _kde_until
-    return waiting or any(ch not in frame_touch.ASCII for e in events for ch in e.get("key", ""))
+def flatpak_arm64_unsupported_message(app):
+    """Plain-language guidance when a Flathub app only publishes x86_64 builds."""
+    alt = FLATPAK_ALTERNATIVES.get(
+        app,
+        "Try an ARM64 Flatpak, web app in Chromium/Firefox, or Android APK instead.",
+    )
+    return (
+        f"{app} has no ARM64 (aarch64) Linux build on Flathub (x86_64 only), "
+        f"so it can't be installed on the Steam Frame. {alt}"
+    )
 
 
-def pad_events(events, kde=False):
-    """The trackpad's and key row's events as (gamescope events, KDE Connect events).
+def _flatpak_check_arm64(app):
+    """Check Flathub on the headset for an aarch64 build.
 
-    Gamescope's own input reaches every panel and needs nothing installed, but types only
-    US-keyboard characters. With kde, the keyboard goes to KDE Connect as it was sent, so
-    text stays in order; the pointer always goes through gamescope.
+    Returns 'aarch64', 'x86_64_only', or 'unknown'. Raises Failure if the headset is unreachable
+    or ensuring the user Flathub remote fails.
     """
-    ascii_keys = frame_touch.ASCII
-    out, slow = [], []
-
-    def tap(code, mods):
-        down = [{"key": c, "down": True} for c in mods]
-        out.extend(down + [{"key": code, "down": True}, {"key": code, "down": False}]
-                   + [{"key": c, "down": False} for c in reversed(mods)])
-    for e in events:
-        mods = [code for name, code in PAD_MODS if e.get(name)]
-        if "keyCode" in e:
-            # Physical keys have their own ordered press/release stream. Never
-            # hand these stateful events to KDE Connect's text-only tap route.
-            out.append({"key": e["keyCode"], "down": e["down"]})
-        if "dx" in e or "dy" in e:
-            if not e.get("scroll"):
-                out.append({k: e[k] for k in ("dx", "dy") if k in e})
-        if e.get("scroll"):
-            out.append({"scroll": [0, -(e.get("dy") or 0) * PAD_NOTCH]})
-        for flag, button in PAD_CLICKS.items():
-            if e.get(flag):
-                out += [{"button": button, "down": True}, {"button": button, "down": False}]
-        if e.get("doubleclick"):
-            out += [{"button": "left", "down": d} for d in (True, False, True, False)]
-        if e.get("singlehold"):
-            out.append({"button": "left", "down": True})
-        if e.get("singlerelease"):
-            out.append({"button": "left", "down": False})
-        if kde and ("key" in e or "specialKey" in e):
-            slow.append({k: e[k] for k in ("key", "specialKey", "ctrl", "alt", "shift", "super") if k in e})
-            continue
-        if "specialKey" in e and e["specialKey"] in PAD_KEYS:
-            tap(PAD_KEYS[e["specialKey"]], mods)
-        if "key" in e:
-            for ch in e["key"]:
-                if ch not in ascii_keys:
-                    continue  # only reached when kde is wrong; the caller checks typed_in_kde first
-                elif mods:
-                    code, shifted = ascii_keys[ch]
-                    tap(code, mods + ([42] if shifted and 42 not in mods else []))
-                else:
-                    if out and "text" in out[-1] and len(out[-1]["text"]) < 100:
-                        out[-1]["text"] += ch
-                    else:
-                        out.append({"text": ch})
-    return out, slow
-
-
-def remote_input(body):
-    """{"events": [...]} sends keyboard and pointer events; {} (or none yet) just starts the agent.
-
-    "sent" in the answer means the whole batch is taken (the page keeps it and tries again
-    if not), so the keyboard's share is queued only once that's so.
-    """
-    events = body.get("events", [])
-    if not isinstance(events, list) or len(events) > INPUT_BATCH_LIMIT:
-        raise Failure(f"events must be a list of at most {INPUT_BATCH_LIMIT}", 400)
-    events = [input_event(e) for e in events]
-    # Serialize admission with other requests and the sender. Keep route -> pad
-    # order: either agent may synchronously capture its route during send().
-    with _route_lock, _pad_send_lock:
-        touch, slow = pad_events(events, typed_in_kde(events))
-        with _kde_lock:
-            blocked = slow and (_kde_error or len(_kde_queue) + len(slow) > KDE_QUEUE_LIMIT)
-        if blocked:
-            # Refuse the WHOLE batch before sending its clicks/moves. The page
-            # retains it and polls, so a retry cannot duplicate pointer events.
-            return pad_status({"state": "waiting", "sent": False})
-        status = _touch.send(touch)
-        if touch and not status.get("sent"):
-            return status
-        if touch:
-            _note_typed(touch)
-        if slow:
-            _queue_for_kde(slow)
-        # Poll at least once after accepting text, even if its worker finished
-        # already, so an asynchronous error is visible without another keypress.
-        return pad_status({**status, "sent": True}, pending=bool(slow))
-
-
-# Typing KDE Connect is to do: it starts the first time it's needed, so this waits for it.
-# Nothing on the Frame says when typed text has landed, so each way holds the other back
-# for as long as what it was given should take (a short margin on a time estimate).
-_kde_queue = []
-_kde_lock = threading.Lock()
-_pad_send_lock = threading.Lock()
-_kde_worker = [None]
-_kde_error = None
-_kde_until = 0.0     # keys typed through KDE Connect should have landed by then
-_typed_until = 0.0   # when gamescope's agent will have typed everything it's been given
-_kde_route = object()
-_kde_cancel = threading.Event()
-KDE_QUEUE_LIMIT = 200
-KDE_WAIT = 90  # seconds to wait before pausing queued text for an explicit retry
-TYPING_SETTLE = 0.6  # seconds past the estimate, once
-
-
-def reset_pad_route():
-    """Discard input for the headset being left, including batches waiting for an agent."""
-    global _kde_route, _kde_cancel, _kde_until, _typed_until, _kde_error
-    with _route_lock, _pad_send_lock, _kde_lock:
-        _kde_cancel.set()
-        _kde_cancel = threading.Event()
-        _kde_route = object()
-        _kde_queue.clear()
-        _kde_worker[0] = None
-        _kde_error = None
-        _kde_until = _typed_until = 0.0
-        _input.stop()
-        _touch.stop()
-
-
-def typing_seconds(touch):
-    """How long gamescope's agent takes over these: it sleeps 8 ms after every key transition."""
-    transitions = 0
-    for e in touch:
-        if "text" in e:
-            transitions += sum(2 + 2 * frame_touch.ASCII[ch][1] for ch in e["text"] if ch in frame_touch.ASCII)
-        elif "key" in e:
-            transitions += 1
-    return transitions * 0.008
-
-
-def _note_typed(touch):
-    global _typed_until
-    seconds = typing_seconds(touch)
-    if seconds:
-        with _kde_lock:  # the end of the work, which queues up; the margin is added once, where it's checked
-            _typed_until = max(_typed_until, time.time()) + seconds
-
-
-def pad_status(status, pending=False):
-    with _kde_lock:
-        if _kde_error:
-            return {**status, "state": "error", "message": _kde_error}
-        # Accepted Unicode may still be landing after its sender queue empties.
-        # Keep the page polling (and physical modifier capture blocked) until
-        # the existing typing estimate settles.
-        if (_kde_queue or pending or time.time() < _kde_until) and status.get("state") != "error":
-            return {**status, "queued": len(_kde_queue) or 1}
-    return status
-
-
-def start_pad():
-    with _route_lock, _pad_send_lock:
-        status = _touch.send([])
-        with _kde_lock:
-            if _kde_queue and _kde_worker[0] is None:
-                _start_kde_locked()  # explicit Try again retries retained text
-        return pad_status(status)
-
-
-def _start_kde_locked():
-    global _kde_error
-    _kde_error = None
-    try:
-        worker = threading.Thread(target=_drain_kde, args=(_kde_route, _kde_cancel), daemon=True)
-        _kde_worker[0] = worker
-        worker.start()
-    except Exception:
-        _kde_worker[0] = None
-        _kde_error = "Couldn't start queued typing. Text is retained; try again."
-
-
-def _queue_for_kde(events):
-    with _kde_lock:
-        if len(_kde_queue) + len(events) > KDE_QUEUE_LIMIT:
-            return False
-        _kde_queue.extend(events)
-        if _kde_worker[0] is None and not _kde_error:
-            _start_kde_locked()
-        return True
-
-
-def _drain_kde(route, cancel):
-    """One sender, in order. In-flight text stays in the bounded queue until sent.
-    Errors retain it for an explicit retry; only a headset switch cancels it."""
-    global _kde_until, _kde_error
-    deadline = time.time() + KDE_WAIT
-    try:
-        while True:
-            with _kde_lock:
-                if route is not _kde_route:
-                    return
-                batch = _kde_queue[:INPUT_BATCH_LIMIT]
-                if not batch:
-                    _kde_worker[0] = None
-                    return
-                wait = _typed_until + TYPING_SETTLE - time.time()
-                _kde_until = time.time() + 3600  # held while in flight
-            if wait > 0 and cancel.wait(wait):
-                return
-            # Match route()/reset_pad_route()'s lock order. send() may start an
-            # agent and take _route_lock again to capture its immutable route.
-            with _route_lock, _pad_send_lock:
-                with _kde_lock:
-                    if route is not _kde_route:
-                        return
-                status = _input.send(batch)
-            with _kde_lock:
-                if route is not _kde_route:
-                    return
-                if status.get("sent"):
-                    del _kde_queue[:len(batch)]
-                    _kde_until = time.time() + len(batch) * 0.03 + TYPING_SETTLE
-                    deadline = time.time() + KDE_WAIT
-                    continue
-                _kde_until = 0.0
-                if status.get("state") == "error" or time.time() > deadline:
-                    _kde_error = "Queued typing didn't reach the input service. Text is retained; try again."
-                    _kde_worker[0] = None
-                    return
-            if cancel.wait(0.4):
-                return
-    except Exception:
-        # A stale worker must never retire the new route's worker or alter its
-        # queue/timing. Retain unsent text and let the page report/retry failure.
-        with _kde_lock:
-            if route is _kde_route:
-                _kde_until = 0.0
-                _kde_worker[0] = None
-                _kde_error = "Queued typing failed. Text is retained; try again."
-
-
-# ---- touch: the headset's panels, through gamescope's own input (frame_touch.py) ----
-
-PANEL_WINDOW = re.compile(r"^[0-9]{1,10}$")
-PANEL_DISPLAY = re.compile(r"^:[0-9]{1,2}$")
-TOUCH_BUTTONS = ("left", "right", "middle")
-
-
-def panels():
-    """The headset's app panels (window, display, name, size) and which has focus."""
-    try:
-        data = json.loads(ssh("python3 - panels", stdin=(HERE / "frame_touch.py").read_text(encoding="utf-8"), timeout=20))
-    except ValueError:
-        raise Failure("Unexpected response from Frame", 502) from None
-    if not isinstance(data, dict):
-        raise Failure("Unexpected response from Frame", 502)
-    return data
-
-
-def panel_target(q):
-    window, display = (q.get("window") or [""])[0], (q.get("display") or [""])[0]
-    if not PANEL_WINDOW.fullmatch(window) or not PANEL_DISPLAY.fullmatch(display):
-        raise Failure("window must be a window id and display an X display such as :1", 400)
-    return window, display
-
-
-def panel_capture(query):
-    """One frame of a panel's own window, as PNG (its pixels, without the room around it)."""
-    window, display = panel_target(parse_qs(query))
-    return ssh(f"DISPLAY={display} timeout 10 ffmpeg -hide_banner -loglevel error -nostdin -f x11grab "
-               f"-window_id {window} -i {display} -frames:v 1 -f image2pipe -c:v png -", timeout=20, text=False)
-
-
-def touch_event(event):
-    """A frame_touch.py event with only the fields it knows, in range."""
-    if not isinstance(event, dict):
-        raise Failure("each touch event must be an object", 400)
-
-    def num(name, limit):
-        value = event.get(name)
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-            raise Failure(f"{name} must be a number", 400)
-        return max(-limit, min(limit, round(float(value), 4)))
-    out = {}
-    if "fx" in event or "fy" in event:
-        if "window" not in event:
-            raise Failure("a position needs the panel's window and display", 400)
-        out.update(fx=num("fx", 1), fy=num("fy", 1))
-    # Any event can name the panel it's meant for; the Frame drops it if another has focus.
-    if "window" in event:
-        window, display = event.get("window"), event.get("display")
-        if isinstance(window, bool) or not isinstance(window, int) or window <= 0:
-            raise Failure("window must be the panel's window id", 400)
-        if not isinstance(display, str) or not PANEL_DISPLAY.fullmatch(display):
-            raise Failure("display must be an X display such as :1", 400)
-        out.update(window=window, display=display)
-    for name in ("dx", "dy"):
-        if name in event:
-            out[name] = num(name, INPUT_MOVE_LIMIT)
-    if "button" in event:
-        if event["button"] not in TOUCH_BUTTONS:
-            raise Failure(f"button must be one of {', '.join(TOUCH_BUTTONS)}", 400)
-        out["button"], out["down"] = event["button"], event.get("down") is not False
-    if "scroll" in event:
-        sc = event["scroll"]
-        if not isinstance(sc, list) or len(sc) != 2:
-            raise Failure("scroll must be [dx, dy]", 400)
-        out["scroll"] = [num_value(v, 5000) for v in sc]
-    if "key" in event:
-        key = event["key"]
-        if isinstance(key, bool) or not isinstance(key, int) or not 0 < key < 768:
-            raise Failure("key must be a Linux key code", 400)
-        out["key"], out["down"] = key, event.get("down") is not False
-    if "text" in event:
-        text = event["text"]
-        if not isinstance(text, str) or not 0 < len(text) <= INPUT_TEXT_LIMIT:
-            raise Failure(f"text must be 1 to {INPUT_TEXT_LIMIT} characters", 400)
-        out["text"] = text
-    if not set(out) - {"window", "display"}:
-        raise Failure("touch event has nothing to do", 400)
-    return out
-
-
-def num_value(value, limit):
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
-        raise Failure("scroll values must be numbers", 400)
-    return max(-limit, min(limit, round(float(value), 2)))
-
-
-class TouchAgent(InputAgent):
-    """frame_touch.py on the Frame, fed events over one long-lived ssh. Nothing to install:
-    it uses gamescope's own input socket and the libei that's on the image."""
-
-    def __init__(self):
-        super().__init__(source=HERE / "frame_touch.py", packages=[])
-
-    def close(self, proc):
-        # EOF lets the helper release held keys/buttons in finally, including
-        # when a start was invalidated while Popen was still returning.
-        try:
-            proc.stdin.close()
-        except (BrokenPipeError, OSError, ValueError):
-            try:
-                proc.terminate()
-            except OSError:
-                pass
-
-    def deliver(self, report, force=False):
-        return ""
-
-    def command(self, folder=""):
-        code = base64.b64encode(zlib.compress(self.source.read_bytes())).decode()
-        return "python3 -u -c " + shlex.quote(
-            f"import base64,zlib;exec(compile(zlib.decompress(base64.b64decode('{code}')),'frame_touch','exec'))")
-
-
-_touch = TouchAgent()
-
-
-def remote_touch(body):
-    """{"events": [...]} points, clicks, scrolls and types into the focused panel."""
-    events = body.get("events", [])
-    if not isinstance(events, list) or len(events) > INPUT_BATCH_LIMIT:
-        raise Failure(f"events must be a list of at most {INPUT_BATCH_LIMIT}", 400)
-    return _touch.send([touch_event(e) for e in events])
+    if not FLATPAK_ID.fullmatch(app):
+        raise Failure("bad Flatpak app ID", 400)
+    q = shlex.quote(app)
+    # Per-user, so it survives SteamOS updates and needs no sudo (as install-apps.sh).
+    # Bound each remote-info probe on the headset so slow Flathub metadata never looks like an SSH timeout.
+    cmd = (
+        f"flatpak remote-add --user --if-not-exists flathub {shlex.quote(FLATHUB_REPO_URL)} && "
+        f"if timeout 15 flatpak remote-info --user --arch=aarch64 flathub {q} >/dev/null 2>&1; then "
+        "printf 'FRAME_FLATPAK_CHECK=aarch64\\n'; "
+        f"elif timeout 15 flatpak remote-info --user --arch=x86_64 flathub {q} >/dev/null 2>&1; then "
+        "printf 'FRAME_FLATPAK_CHECK=x86_64_only\\n'; "
+        "else "
+        "printf 'FRAME_FLATPAK_CHECK=unknown\\n'; "
+        "fi"
+    )
+    out = ssh(cmd, timeout=45)
+    for line in out.splitlines():
+        token = line.strip()
+        if token == "FRAME_FLATPAK_CHECK=aarch64":
+            return "aarch64"
+        if token == "FRAME_FLATPAK_CHECK=x86_64_only":
+            return "x86_64_only"
+    return "unknown"
 
 
 def flatpak(body):
@@ -2274,10 +1212,17 @@ def flatpak(body):
         def work():
             start = time.time()
             try:
-                # Per-user, so it survives SteamOS updates and needs no sudo (as install-apps.sh).
-                ssh("flatpak remote-add --user --if-not-exists flathub "
-                    "https://dl.flathub.org/repo/flathub.flatpakrepo && "
-                    f"flatpak install --user -y --noninteractive flathub {shlex.quote(app)}", timeout=1800)
+                arch_status = _flatpak_check_arm64(app)
+                if arch_status == "x86_64_only":
+                    raise Failure(flatpak_arm64_unsupported_message(app), 400)
+                try:
+                    ssh(f"flatpak install --user -y --noninteractive flathub {shlex.quote(app)}", timeout=1800)
+                except Failure as install_err:
+                    if (arch_status == "unknown"
+                            and app in FLATPAK_KNOWN_X86_64_ONLY
+                            and FLATPAK_NO_MATCH.search(str(install_err))):
+                        raise Failure(flatpak_arm64_unsupported_message(app), 400) from None
+                    raise
             except Failure as e:
                 frame_telemetry.install_finished("flatpak", False, time.time() - start, e, flatpak_id=app)
                 raise
@@ -2620,13 +1565,17 @@ def android_backup(body):
         if not isinstance(paths, list) or len(paths) > 100 or any(
                 not isinstance(p, str) or '\x00' in p or not os.path.isabs(p) for p in paths):
             raise Failure('Choose local Android backup files.', 400)
-        # A dropped PC-game folder continues through the existing title importer.
-        if body.get('probe') and len(paths) == 1 and Path(paths[0]).is_dir():
-            try:
-                has_android = any(p.suffix.lower() in ('.apk', '.obb') for p in Path(paths[0]).iterdir())
-            except OSError as exc:
-                raise Failure(f'Could not read that folder: {exc}', 400) from exc
-            if not has_android:
+        # A dropped PC-game folder or PC .zip continues through the existing title importer.
+        if body.get('probe') and len(paths) == 1:
+            single = Path(paths[0])
+            if single.is_dir():
+                try:
+                    has_android = frame_android_import.folder_has_android(single)
+                except OSError as exc:
+                    raise Failure(f'Could not read that folder: {exc}', 400) from exc
+                if not has_android:
+                    return {'android': False}
+            elif single.suffix.lower() == '.zip' and not frame_android_import.is_android_zip(single):
                 return {'android': False}
         token = secrets.token_hex(12)
         entry = {'paths': paths, 'dirs': [], 'plan': None, 'time': time.time(),
@@ -2642,10 +1591,15 @@ def android_backup(body):
     if action == 'inspect':
         try:
             paths = entry['paths']
-            bundles = [p for p in paths if Path(p).suffix.lower() in frame_android_import.ARCHIVES]
+            bundles = [p for p in paths if Path(p).suffix.lower() in frame_android_import.BUNDLE_EXTENSIONS]
             if bundles:
                 if len(paths) != 1:
                     raise frame_android.FrameError('Choose one complete Android bundle, or loose APK/OBB files together.')
+                if Path(bundles[0]).suffix.lower() == '.zip' and not frame_android_import.is_android_zip(bundles[0]):
+                    raise frame_android.FrameError(
+                        f'{Path(bundles[0]).name} is not an Android APK/OBB bundle. '
+                        'Choose an Android .apk/.xapk/.apks/.apkm/.zip backup, or sideload PC .zip games as a title.'
+                    )
                 folder = tempfile.mkdtemp(prefix=f'{ANDROID_BACKUP_TMP}{os.getpid()}-')
                 entry['dirs'].append(folder)
                 paths = frame_android_import.unpack_bundle(bundles[0], folder)
@@ -2812,334 +1766,121 @@ def title_job(query):
     return snapshot
 
 
-# ---- Android display (wm size / wm density / font_scale over ADB) -----------
-#
-# Each running Lepton instance listens for ADB on the Frame (5555 is Lepton
-# Development; own-instance apps get the next free port). ADB goes through a
-# dedicated SSH forward that lives only for the request, like
-# scripts/install-apk.sh, and is always torn down with an adb disconnect.
+# ---- Custom Steam artwork for sideloaded titles & installed Android apps ----
 
-ADB_PORTS = range(5555, 5600)
-SIZE_RE = re.compile(r"^([0-9]{3,4})x([0-9]{3,4})$")
-DENSITY_RANGE = (120, 640)
-WIDTH_RANGE, HEIGHT_RANGE = (640, 3840), (360, 2160)
-FONT_RANGE = (0.5, 2.0)
-KNOWN_LABELS = {"com.t3tools.t3code": "T3 Code", "org.fdroid.fdroid": "F-Droid"}
-# One ADB session at a time: requests are rare, and it keeps adb's state simple.
-_adb_lock = threading.Lock()
-_live_tunnels = set()  # ssh processes (ADB forwards, live video) to kill if the server stops mid-request
+def _custom_artwork_target(kind, item_id):
+    if kind not in ("title", "android"):
+        raise Failure("artwork kind must be 'title' or 'android'", 400)
+    if not isinstance(item_id, str) or not item_id:
+        raise Failure("missing title or app id", 400)
+    if kind == "title":
+        if not frame_titles.ID_RE.fullmatch(item_id) or item_id.lower() in frame_titles.RESERVED_IDS:
+            raise Failure("bad title id", 400)
+        return frame_titles, item_id
+    if not frame_android._valid_pkg(item_id):
+        raise Failure("bad package name", 400)
+    return frame_android, item_id
 
 
-def adb_path():
+def custom_artwork_status(query):
+    args = parse_qs(query)
+    kind = (args.get("kind") or [""])[0]
+    item_id = (args.get("id") or [""])[0]
+    mod, target = _custom_artwork_target(kind, item_id)
+    ensure_master()
     try:
-        return frame_host.adb()
-    except frame_host.HostError as e:
-        raise Failure(str(e), 500)
+        return mod.artwork_status(target)
+    except frame_android.FrameError as e:
+        raise Failure(str(e)) from e
 
 
-def adb(adb_bin, *args, timeout=20):
+def custom_artwork_image(query):
+    args = parse_qs(query)
+    kind = (args.get("kind") or [""])[0]
+    item_id = (args.get("id") or [""])[0]
+    slot = (args.get("slot") or [""])[0]
+    mod, target = _custom_artwork_target(kind, item_id)
     try:
-        r = subprocess.run([adb_bin, *args], capture_output=True, stdin=subprocess.DEVNULL, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise Failure(f"adb {' '.join(args[-2:])} timed out")
-    except OSError as exc:
-        raise Failure(f"adb {' '.join(args[-2:])} failed: {exc}") from exc
-    out = (r.stdout + r.stderr).strip()
-    if r.returncode != 0:
-        raise Failure(out or f"adb exited {r.returncode}")
-    return out
-
-
-def free_local_port():
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
-
-
-class AdbTunnel:
-    """SSH forwards from local loopback to Frame ADB ports, plus adb connections.
-
-    `with AdbTunnel([5555, 5557]) as t: t.shell(5555, "wm size")`. On exit it
-    disconnects adb and kills the ssh process, whatever happened inside.
-    """
-
-    def __init__(self, ports):
-        self.remote = list(ports)
-        self.local = {}
-        self.proc = None
-        self.adb = adb_path()
-
-    def __enter__(self):
-        if not _adb_lock.acquire(timeout=60):
-            raise Failure("another Android display request is still running; try again", 503)
-        try:
-            self._open()
-        except BaseException:
-            self.__exit__(None, None, None)
-            raise
-        return self
-
-    def _open(self):
-        try:
-            self._forward()
-        except Failure:
-            # A local port picked by free_local_port() can be taken before ssh
-            # binds it (ExitOnForwardFailure turns that into an error): retry once.
-            self._stop_ssh()
-            self._forward()
-        self.failed = {}
-        for p in self.remote:
-            out = adb(self.adb, "connect", self.serial(p), timeout=15)
-            # adb connect exits 0 even when it fails; check what it says. Keep
-            # going so one stuck port doesn't hide the healthy instances.
-            if "connected to" not in out:
-                self.failed[p] = f"adb couldn't connect to Frame port {p}: {out}"
-
-    def _forward(self):
-        self.local = {p: free_local_port() for p in self.remote}
-        fwd = [a for p, lp in self.local.items() for a in ("-L", f"127.0.0.1:{lp}:127.0.0.1:{p}")]
-        # Its own connection (ControlPath=none), so killing it drops the forwards.
-        self.proc = _proc = subprocess.Popen(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "ControlPath=none", *HOST_OPTS,
-             "-o", "ExitOnForwardFailure=yes", "-o", "ServerAliveInterval=5", "-N", *fwd, FRAME],
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-        _live_tunnels.add(_proc)
-        deadline = time.time() + 12
-        pending = set(self.local.values())
-        while pending:
-            if self.proc.poll() is not None:
-                err = self.proc.stderr.read().decode(errors="replace").strip()
-                message = err or frame_host.ssh_exit_message(self.proc.returncode)
-                failure = Failure(f"ADB tunnel failed: {message}")
-                if frame_host.ssh_link_failed(self.proc.returncode, err):
-                    frame_host.link_failure(failure)
-                raise failure
-            if time.time() > deadline:
-                raise Failure("ADB tunnel didn't come up within 12s")
-            for lp in list(pending):
-                try:
-                    socket.create_connection(("127.0.0.1", lp), timeout=0.5).close()
-                    pending.discard(lp)
-                except OSError:
-                    pass
-            if pending:
-                time.sleep(0.1)
-
-    def serial(self, port):
-        return f"127.0.0.1:{self.local[port]}"
-
-    def shell(self, port, command, timeout=20):
-        if port in getattr(self, "failed", {}):
-            raise Failure(self.failed[port])
-        return adb(self.adb, "-s", self.serial(port), "shell", command, timeout=timeout)
-
-    def _stop_ssh(self):
-        proc, self.proc = self.proc, None
-        if not proc:
-            return
-        try:
-            if proc.poll() is None:
-                proc.terminate()
-                try:
-                    proc.wait(5)
-                except subprocess.TimeoutExpired:
-                    try:
-                        proc.kill()
-                    except OSError:
-                        pass
-                    try:
-                        proc.wait(5)
-                    except (subprocess.TimeoutExpired, OSError):
-                        pass
-        except OSError:
-            pass
-        finally:
-            _live_tunnels.discard(proc)
-            if proc.stderr:
-                try:
-                    proc.stderr.close()
-                except OSError:
-                    pass
-
-    def __exit__(self, *exc):
-        try:
-            # Tunnel first: it's what could outlive us. `adb disconnect` only
-            # talks to the local adb server, so it works without the tunnel.
-            self._stop_ssh()
-            for p in self.local:
-                try:
-                    subprocess.run([self.adb, "disconnect", self.serial(p)], capture_output=True, stdin=subprocess.DEVNULL, timeout=10)
-                except (subprocess.TimeoutExpired, OSError):
-                    pass
-        finally:
-            _adb_lock.release()
-        return False
-
-
-class PodmanShell:
-    """AdbTunnel's stand-in on the Frame itself: there's no adb there, but each
-    instance is a podman container, so run Android's shell inside it."""
-
-    def __init__(self, ports, containers):
-        self.containers = containers
-
-    def __enter__(self):
-        return self
-
-    def __exit__(self, *exc):
-        return False
-
-    def shell(self, port, command, timeout=20):
-        ctr = self.containers.get(port)
-        if not ctr:
-            raise Failure(f"port {port} isn't a Lepton container this app can reach")
-        return ssh(f"podman exec {shlex.quote(ctr)} /system/bin/sh -c {shlex.quote(command)}", timeout=timeout)
-
-
-def android_shell(ports, containers):
-    return PodmanShell(ports, containers) if LOCAL else AdbTunnel(ports)
-
-
-DISPLAY_READ = "echo @@pkgs; pm list packages -3; echo @@size; wm size; echo @@density; wm density; " \
-               "echo @@font; settings get system font_scale"
-
-
-def parse_display(out):
-    sec, parts = None, {}
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("@@"):
-            sec = line[2:]
-            parts[sec] = []
-        elif sec and line:
-            parts[sec].append(line)
-
-    def pick(lines, key):
-        for line in lines:
-            if line.lower().startswith(key) and ":" in line:
-                return line.split(":", 1)[1].strip()
-        return None
-
-    size, density = parts.get("size", []), parts.get("density", [])
-    font = (parts.get("font") or ["null"])[0]
+        frame_artwork.validate_slot(slot)
+    except ValueError as e:
+        raise Failure(str(e), 400) from e
+    ensure_master()
     try:
-        parsed_font = None if font == "null" else float(font)
-        font_scale = parsed_font if parsed_font is not None and math.isfinite(parsed_font) else None
-    except ValueError:
-        font_scale = None
-    phys_d, over_d = pick(density, "physical density"), pick(density, "override density")
-    return {
-        "packages": sorted(l.split(":", 1)[1] for l in parts.get("pkgs", []) if l.startswith("package:")),
-        "physicalSize": pick(size, "physical size"),
-        "overrideSize": pick(size, "override size"),
-        "physicalDensity": int(phys_d) if phys_d and phys_d.isascii() and phys_d.isdigit() else None,
-        "overrideDensity": int(over_d) if over_d and over_d.isascii() and over_d.isdigit() else None,
-        # null means never set, which Android treats as 1.0.
-        "fontScale": font_scale,
-    }
+        found = mod.artwork_image(target, slot)
+    except frame_android.FrameError as e:
+        raise Failure(str(e)) from e
+    if not found:
+        raise Failure("No artwork image for this slot yet", 404)
+    return found
 
 
-def lepton_ports():
-    """Frame ADB ports (5555-5599) that are listening now, with container names and app labels."""
-    out = ssh("ss -ltnH; echo @@podman; podman ps --format '{{.Names}} {{.Labels.adb_port}}' 2>/dev/null; "
-              f"echo @@meta; for f in {frame_android.APPS_DIR}/*/meta.json; do [ -f \"$f\" ] && cat \"$f\" && echo @@m; done; true",
-              timeout=20)
-    listen, _, rest = out.partition("@@podman")
-    podman, _, meta = rest.partition("@@meta")
-    ports = set()
-    for line in listen.splitlines():
-        cols = line.split()
-        if len(cols) >= 4:
-            port = cols[3].rsplit(":", 1)[-1]
-            if port.isascii() and port.isdigit() and int(port) in ADB_PORTS:
-                ports.add(int(port))
-    containers = {}
-    for line in podman.splitlines():
-        cols = line.split()
-        if len(cols) == 2 and cols[1].isascii() and cols[1].isdigit():
-            containers[int(cols[1])] = cols[0]
-    labels = dict(KNOWN_LABELS)
-    for chunk in meta.split("@@m"):
+def custom_artwork_upload(kind, item_id, slot, raw):
+    mod, target = _custom_artwork_target(kind, item_id)
+    try:
+        slot = frame_artwork.validate_slot(slot)
+    except ValueError as e:
+        raise Failure(str(e), 400) from e
+    if len(raw) > frame_artwork.MAX_IMAGE:
+        mib = len(raw) / (1024 * 1024)
+        raise Failure(f"Image is too large ({mib:.1f} MiB). Maximum file size is 12 MiB.", 413)
+    try:
+        frame_artwork.validate_custom_image(raw)
+    except ValueError as e:
+        raise Failure(str(e), 400) from e
+    ensure_master()
+    try:
+        result = mod.set_custom_artwork(target, slot, raw)
+    except ValueError as e:
+        raise Failure(str(e), 400) from e
+    except frame_android.FrameError as e:
+        raise Failure(str(e)) from e
+    label = frame_artwork.SLOT_INFO[slot]["label"]
+    result["message"] = f"Updated {label} for {result['name']}"
+    return result
+
+
+def custom_artwork_post(body):
+    action = body.get("action")
+    kind = body.get("kind")
+    item_id = body.get("id")
+    if action in ("upload", "set"):
+        slot = body.get("slot")
+        encoded = body.get("data")
+        if not isinstance(encoded, str) or not encoded.strip():
+            raise Failure("Image data is required", 400)
+        encoded = encoded.strip()
+        if encoded.startswith("data:") and "," in encoded:
+            encoded = encoded.split(",", 1)[1]
+        if len(encoded) > (frame_artwork.MAX_IMAGE * 4) // 3 + 16:
+            raise Failure("Image is too large. Maximum file size is 12 MiB.", 413)
         try:
-            m = json.loads(chunk)
-            labels[str(m["package"])] = str(m["label"])
-        except (ValueError, KeyError, TypeError):
-            pass
-    return sorted(ports), containers, labels
-
-
-def android_displays():
-    ports, containers, labels = lepton_ports()
-    if not ports:
-        return {"instances": []}
-    instances = []
-    with android_shell(ports, containers) as t:
-        for p in ports:
-            item = {"port": p, "container": containers.get(p)}
+            raw = base64.b64decode(encoded, validate=True)
+        except ValueError as e:
+            raise Failure("Invalid base64 image data", 400) from e
+        return custom_artwork_upload(kind, item_id, slot, raw)
+    if action == "reset":
+        mod, target = _custom_artwork_target(kind, item_id)
+        reset_all = bool(body.get("all")) or body.get("slot") == "all"
+        slot = None
+        if not reset_all:
             try:
-                item.update(parse_display(t.shell(p, DISPLAY_READ)))
-            except Failure as e:
-                item["error"] = str(e)
-            item["labels"] = {pkg: labels[pkg] for pkg in item.get("packages", []) if pkg in labels}
-            instances.append(item)
-    return {"instances": instances}
-
-
-def android_display(body):
-    port = body.get("port")
-    if type(port) is not int or port not in ADB_PORTS:
-        raise Failure(f"port must be an integer {ADB_PORTS.start}-{ADB_PORTS.stop - 1}", 400)
-    cmds = []
-
-    size = body.get("size")
-    if size is not None:
-        if size == "reset":
-            cmds.append("wm size reset")
+                slot = frame_artwork.validate_slot(body.get("slot"))
+            except ValueError as e:
+                raise Failure(str(e), 400) from e
+        ensure_master()
+        try:
+            result = mod.reset_custom_artwork(target, slot)
+        except ValueError as e:
+            raise Failure(str(e), 400) from e
+        except frame_android.FrameError as e:
+            raise Failure(str(e)) from e
+        if slot is None:
+            result["message"] = f"Reset all artwork slots to Auto for {result['name']}"
         else:
-            m = SIZE_RE.fullmatch(size) if isinstance(size, str) else None
-            if not m:
-                raise Failure("size must be WIDTHxHEIGHT (e.g. 2560x1440) or \"reset\"", 400)
-            w, h = int(m[1]), int(m[2])
-            if not (WIDTH_RANGE[0] <= w <= WIDTH_RANGE[1] and HEIGHT_RANGE[0] <= h <= HEIGHT_RANGE[1]):
-                raise Failure(f"size must be {WIDTH_RANGE[0]}-{WIDTH_RANGE[1]} wide and "
-                              f"{HEIGHT_RANGE[0]}-{HEIGHT_RANGE[1]} high", 400)
-            cmds.append(f"wm size {w}x{h}")
-
-    density = body.get("density")
-    if density is not None:
-        if density == "reset":
-            cmds.append("wm density reset")
-        elif type(density) is int and DENSITY_RANGE[0] <= density <= DENSITY_RANGE[1]:
-            cmds.append(f"wm density {density}")
-        else:
-            raise Failure(f"density must be an integer {DENSITY_RANGE[0]}-{DENSITY_RANGE[1]} or \"reset\"", 400)
-
-    font = body.get("fontScale")
-    if font is not None:
-        if font == "reset":
-            # Applying a config change (e.g. the wm resets just before) writes
-            # font_scale=1.0 back asynchronously, so delete again once it settles.
-            cmds.append("settings delete system font_scale; sleep 1; settings delete system font_scale")
-        elif type(font) in (int, float) and FONT_RANGE[0] <= font <= FONT_RANGE[1]:
-            cmds.append(f"settings put system font_scale {round(float(font), 3):g}")
-        else:
-            raise Failure(f"fontScale must be a number {FONT_RANGE[0]}-{FONT_RANGE[1]} or \"reset\"", 400)
-
-    if not cmds:
-        raise Failure("nothing to change: give density, size or fontScale", 400)
-    ports, containers, _ = lepton_ports()
-    if port not in ports:
-        raise Failure(f"no Lepton instance is listening on Frame port {port}", 404)
-    with android_shell([port], containers) as t:
-        for c in cmds:
-            out = t.shell(port, c)
-            # wm prints usage or an exception on failure but may still exit 0.
-            if re.search(r"exception|error|usage", out, re.I):
-                raise Failure(f"{c}: {out}")
-        now = parse_display(t.shell(port, DISPLAY_READ))
-    now["port"] = port
-    return {"message": f"Port {port}: " + "; ".join(c.split(";")[0] for c in cmds), "display": now}
+            label = frame_artwork.SLOT_INFO[slot]["label"]
+            result["message"] = f"Reset {label} to Auto for {result['name']}"
+        return result
+    raise Failure("unknown action", 400)
 
 
 # ---- install links from websites (frame-control://install, docs/web-install.md) ----
@@ -3154,6 +1895,97 @@ _web_workers = set()  # threads running an install, joined on shutdown
 _web_closing = False  # set on shutdown; no new installs after that
 MAX_WEB_PLANS = 8
 WEB_TMP_PREFIX = "frame-webinstall-"  # then the server's PID, for sweep_tmp
+
+
+def _webinstall_frame_status():
+    """Current headset readiness for web-link installs, without blocking."""
+    if LOCAL or LINK is None:
+        return {"ready": True, "state": "connected", "message": "", "action": None}
+    snap = LINK.snapshot()
+    phase = snap.get("phase")
+    dev = snap.get("device") or {}
+    name = dev.get("name") or "the Frame"
+    if phase == "connected":
+        return {"ready": True, "state": "connected", "device": name, "message": "", "action": None}
+    if phase == "connecting":
+        return {
+            "ready": False,
+            "state": "connecting",
+            "device": name,
+            "message": f"Connecting to {name}… Wait a moment, or choose Install when connected.",
+            "action": "wait",
+        }
+    err = snap.get("error") or {}
+    raw_msg = err.get("message") or ""
+    raw = err.get("raw") or ""
+    cat = frame_link.failure_category(raw_msg, raw)
+    if err.get("hostkey"):
+        return {
+            "ready": False,
+            "state": "hostkey",
+            "device": name,
+            "deviceId": dev.get("id"),
+            "message": raw_msg or f"{name}'s SSH identity needs to be checked before installing.",
+            "action": "trust",
+        }
+    if err.get("auth") == "denied" or cat == "frame_auth":
+        return {
+            "ready": False,
+            "state": "auth",
+            "device": name,
+            "message": raw_msg or f"{name} didn't accept this computer's SSH key. Run Set Up Connection to pair again.",
+            "action": "setup",
+        }
+    if (dev.get("id") == "none" or cat == "frame_not_set_up"
+            or "no headset is set up" in raw_msg.lower()
+            or "has no addresses" in raw_msg.lower()):
+        return {
+            "ready": False,
+            "state": "not_set_up",
+            "device": name,
+            "message": raw_msg or "No Steam Frame is set up on this computer yet. Run Set Up Connection first.",
+            "action": "setup",
+        }
+    return {
+        "ready": False,
+        "state": "unreachable",
+        "device": name,
+        "message": raw_msg or f"Can't reach {name}. It may be asleep or switched off — wake the headset, then retry.",
+        "action": "wake",
+    }
+
+
+def _webinstall_error_recovery(err):
+    """Structured recovery guidance when a web-link install fails because the Frame can't be reached."""
+    text = str(err)
+    friendly = unreachable(text)
+    cat = frame_telemetry.categorize(err)[0]
+    fs = _webinstall_frame_status()
+    if not fs["ready"]:
+        return {
+            "state": fs["state"],
+            "action": fs["action"],
+            "message": friendly or fs["message"],
+            "retryable": True,
+            **({"deviceId": fs["deviceId"]} if fs.get("deviceId") else {}),
+        }
+    if friendly or cat in frame_telemetry.EXPECTED_CATEGORIES:
+        if cat == "frame_not_set_up":
+            state, action = "not_set_up", "setup"
+        elif cat == "frame_auth":
+            if re.search(r"host key|REMOTE HOST IDENTIFICATION", text, re.I):
+                state, action = "hostkey", "trust"
+            else:
+                state, action = "auth", "setup"
+        else:
+            state, action = "unreachable", "wake"
+        return {
+            "state": state,
+            "action": action,
+            "message": friendly or text,
+            "retryable": True,
+        }
+    return None
 
 
 def webinstall_check(body):
@@ -3171,7 +2003,8 @@ def webinstall_check(body):
             _web_plans.pop(next(iter(_web_plans)))
         _web_plans[pid] = plan
     shown = ("name", "file", "kind", "kindLabel", "host", "linkHost", "size", "source")
-    return {"id": pid, **{k: plan[k] for k in shown}, "sha256": bool(plan["sha256"])}
+    return {"id": pid, **{k: plan[k] for k in shown}, "sha256": bool(plan["sha256"]),
+            "frame": _webinstall_frame_status()}
 
 
 def webinstall_start(body):
@@ -3179,18 +2012,24 @@ def webinstall_start(body):
     with _web_lock:
         if any(j["phase"] in ("download", "install") for j in _web_jobs.values()):
             raise Failure("another install from a link is still running", 409)
-        # One use per check: the page can only install what it showed.
-        plan = _web_plans.pop(pid, None) if isinstance(pid, str) else None
-        if not plan:
+        if not isinstance(pid, str) or pid not in _web_plans:
             raise Failure("unknown or already used install id; open the link again", 400)
-        job = {"phase": "download", "done": 0, "total": plan["size"], "detail": "", "message": None,
-               "error": None, "cancel": False}
         if _web_closing:
+            _web_plans.pop(pid, None)
             raise Failure("Frame Control is quitting", 503)
+        frame_status = _webinstall_frame_status()
+        if not frame_status["ready"]:
+            # Keep the checked plan intact so the user can retry once the Frame is awake or paired.
+            raise Failure(frame_status["message"], 409,
+                          extra={"offline": True, "retryable": True, "frame": frame_status})
+        # One use per check: the page can only install what it showed.
+        plan = _web_plans.pop(pid)
+        job = {"phase": "download", "done": 0, "total": plan["size"], "detail": "", "message": None,
+               "error": None, "recovery": None, "cancel": False}
         _web_jobs.clear()
         _web_jobs[pid] = job
         # Started under the lock, so shutdown never sees a thread it can't join.
-        worker = busy_thread(_webinstall_run, plan, job)
+        worker = busy_thread(_webinstall_run, plan, job, pid)
         _web_workers.add(worker)
         try:
             worker.start()
@@ -3201,7 +2040,7 @@ def webinstall_start(body):
     return {"job": pid}
 
 
-def _webinstall_run(plan, job):
+def _webinstall_run(plan, job, pid=None):
     tmp = None
     try:
         tmp = tempfile.mkdtemp(prefix=f"{WEB_TMP_PREFIX}{os.getpid()}-")
@@ -3230,6 +2069,10 @@ def _webinstall_run(plan, job):
             job["phase"] = "install"
             job.pop("_conn", None)
         ensure_master()
+        if not LOCAL and LINK is not None:
+            fs = _webinstall_frame_status()
+            if not fs["ready"]:
+                raise frame_host.link_failure(Failure(fs["message"], 503))
         res = frame_webinstall.dispatch(path, name=plan["name"], exe=plan["exe"], progress=detail, source=plan["url"])
         job["message"], job["phase"] = res["message"], "done"
         if res.get("kind") != "apk":  # APKs are counted by apk_installed
@@ -3237,7 +2080,18 @@ def _webinstall_run(plan, job):
     except Exception as e:
         stage = job.get("phase")  # download or install, before it becomes "error"
         known = (frame_webinstall.WebInstallError, Failure, frame_android.FrameError)
-        job["error"] = str(e) if isinstance(e, known) else f"{type(e).__name__}: {e}"
+        recovery = _webinstall_error_recovery(e) if stage == "install" and not isinstance(e, frame_webinstall.WebInstallError) else None
+        if recovery:
+            job["error"] = recovery["message"]
+            job["recovery"] = recovery
+            if pid is not None:
+                with _web_lock:
+                    if not _web_closing:
+                        while len(_web_plans) >= MAX_WEB_PLANS:
+                            _web_plans.pop(next(iter(_web_plans)))
+                        _web_plans[pid] = plan
+        else:
+            job["error"] = str(e) if isinstance(e, known) else f"{type(e).__name__}: {e}"
         job["phase"] = "error"
         # An APK that failed to install was counted by apk_installed.
         apk_install = stage == "install" and plan.get("kind") == "apk"
@@ -3379,14 +2233,38 @@ def panels_action(body):
     else:
         raise Failure("Unknown panel action", 400)
     try:
-        result = json.loads(ssh(remote, stdin=script, timeout=45, retry=action == "list"))
+        out = ssh(remote, stdin=script, timeout=45, retry=action == "list")
+    except Failure as e:
+        # The helper prints its error as JSON and exits 1, so ssh() raises with that line as the
+        # message: read it back. ssh's own failures (the link dropped, even after the helper spoke)
+        # are raised as they are, with their mark.
+        said = None if frame_telemetry.link_failed(e) else _panel_error(getattr(e, "stdout", ""))
+        if said is None:
+            raise
+        raise said from None
+    try:
+        result = json.loads(out)
     except ValueError:
         raise Failure("Unexpected response from Frame", 502) from None
     if not isinstance(result, dict):
         raise Failure("Unexpected response from Frame", 502)
     if "error" in result:
-        raise Failure(str(result["error"]), 502)
+        raise _panel_error(out)
     return result
+
+
+def _panel_error(stdout):
+    """The Failure for the panel helper's {"error": ...} line, or None if it printed none. A
+    missing prerequisite (no Chromium on the headset) is something to install, not a fault: 409,
+    so it isn't sent as an error report."""
+    lines = [line for line in (stdout or "").splitlines() if line.strip()]
+    try:
+        said = json.loads(lines[-1]) if lines else None
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(said, dict) or "error" not in said:
+        return None
+    return Failure(str(said["error"]), 409 if said.get("needs") in frame_panels.MissingPrerequisite.NEEDS else 502)
 
 
 # ---- Backup and recovery kit (frame_backup.py) ------------------------------
@@ -3401,7 +2279,7 @@ def backup_action(body):
     action = body.get("action")
     if LOCAL:
         raise Failure("Backups are made from Frame Control on your computer", 400)
-    if action in ("plan", "restore") or (action == "open" and body.get("name") is not None):
+    if action in ("verify", "plan", "restore") or (action == "open" and body.get("name") is not None):
         try:
             frame_backup.backup_path(body.get("name"))  # refused before anything reads or runs
         except frame_backup.BackupError as e:
@@ -3410,8 +2288,8 @@ def backup_action(body):
         raise Failure("Confirm first: this changes the headset", 400)
     if action == "list":
         return frame_backup.list_backups()
-    if action == "preview":
-        return frame_backup.preview()
+    if action == "verify":
+        return frame_backup.verify(body.get("name"))
     if action == "plan":
         return frame_backup.restore_plan(body.get("name"))
     if action == "session":
@@ -3428,10 +2306,14 @@ def backup_action(body):
         except frame_host.HostError as e:
             raise Failure(str(e), 500)
         return {"message": f"Opened {folder} in {frame_host.FILE_MANAGER}"}
-    if action == "backup":
-        kinds = body.get("kinds", list(frame_backup.KINDS))
+    if action in ("backup", "preview"):
+        kinds = body.get("kinds", list(frame_backup.DEFAULT_KINDS))
         if not isinstance(kinds, list) or not kinds or any(not isinstance(k, str) or k not in frame_backup.KINDS for k in kinds):
             raise Failure("Choose what to back up", 400)
+        if action == "preview":
+            return frame_backup.preview(kinds)
+        if "android" in kinds and body.get("includePrivateAndroid") is not True:
+            raise Failure("Confirm private Android data first: backups are unencrypted and may contain sign-ins", 400)
         name = agent_target()["name"]
         work = lambda report: frame_backup.backup(report, kinds, headset=name)  # noqa: E731
         label = "Back up the Frame"
@@ -3461,10 +2343,27 @@ def backup_action(body):
 _MEDIA_LOCK = threading.Lock()
 
 
+def _validate_media_name(name):
+    # Validate the format, but leave layout selection until playback (ffprobe
+    # can then read metadata on the Frame, where it is installed).
+    frame_media.plan(name, "mono")
+    if name.startswith(".") or "\\" in name:
+        raise Failure("Rename the file: media names can't start with a dot or contain a backslash", 400)
+
+
 def media(body):
     action = body.get("action")
+    if action == "copy-local":
+        path = _validate_local_file(body)
+        _validate_media_name(path.name)
+
+        def work(report, cancel):
+            ensure_master()
+            return push_media(path, report=report, cancel=cancel)
+
+        return start_job(f"Send {path.name}", work, progress=True, cancellable=True)
     if action not in ("list", "status", "play", "stop"):
-        raise Failure("Media action must be list, status, play or stop", 400)
+        raise Failure("Media action must be list, status, play, stop or copy-local", 400)
     if action == "play":
         identity = body.get("id")
         if not isinstance(identity, str) or not re.fullmatch(r"[0-9a-f]{32}/[^/\\\x00]+", identity):
@@ -3516,23 +2415,22 @@ for name, source in json.load(sys.stdin).items():
         return data
 
 
-def push_media(path):
-    # Validate the format, but leave layout selection until playback (ffprobe
-    # can then read metadata on the Frame, where it is installed).
+def push_media(path, *, report=None, cancel=None):
     name = Path(path).name
-    frame_media.plan(name, "mono")
-    if name.startswith(".") or "\\" in name:
-        raise Failure("Rename the file: media names can't start with a dot or contain a backslash", 400)
+    _validate_media_name(name)
     token = secrets.token_hex(16)
     dest = "Videos/FrameControl/" + token + "/"
     ssh("mkdir -p ~/" + dest)
     try:
-        push_file(path, dest)
-    except Exception:
+        if report is None and cancel is None:
+            push_file(path, dest)
+        else:
+            push_file(path, dest, report=report, cancel=cancel)
+    except BaseException:
         try:
-            ssh("rm -rf ~/" + dest)
+            ssh("rm -rf ~/" + dest, timeout=15)
         except Exception:
-            pass  # keep the copy error; an empty folder isn't listed as media
+            pass  # keep the copy/cancel error; an empty folder isn't listed as media
         raise
     return {"message": "Media sent. Choose its layout and press Play.",
             "id": token + "/" + name}
@@ -3786,28 +2684,11 @@ def power_action(body):
             raise Failure(str(exc), 409) from exc
 
 
-def transfer_local(body):
-    """Copy a desktop-selected file without a second, size-limited HTTP upload to /tmp."""
-    if os.environ.get("FRAME_CONTROL_APP") != "1":
-        raise Failure("Direct file copy needs the Frame Control desktop app", 403)
-    if body.get("action") != "copy-local" or not isinstance(body.get("path"), str) or "\x00" in body["path"]:
-        raise Failure("Choose a file on this computer", 400)
-    path = Path(body["path"])
-    if not path.is_absolute() or not path.name or path.name.startswith("."):
-        raise Failure("Choose a regular file with a visible name", 400)
-    try:
-        info = path.stat()
-    except OSError:
-        raise Failure("That file is no longer available on this computer", 400) from None
-    if not stat.S_ISREG(info.st_mode) or info.st_size <= 0:
-        raise Failure("Choose a nonempty regular file", 400)
-    return {"message": push_file(path)}
-
-
 POST = {
     "/api/nxnative": nxnative_action,
     "/api/steam-pipewire": steam_pipewire_action,
     "/api/transfer": transfer_local,
+    "/api/job/cancel": cancel_job,
     "/api/power": power_action,
     "/api/android/backup": android_backup, "/api/backup": backup_action,
     "/api/decky": decky,
@@ -3825,6 +2706,7 @@ POST = {
     "/api/agent/approval": agent_approval, "/api/assistant/chat": assistant_chat,
     "/api/input": remote_input, "/api/touch": remote_touch,
     "/api/settings/artwork": frame_steamgriddb.save_settings,
+    "/api/artwork/custom": custom_artwork_post,
     "/api/sources": source_manage, "/api/sources/install": source_install, "/api/android/display": android_display, "/api/android": android, "/api/quest": quest, "/api/meta": meta, "/api/queue": queue_action, "/api/titles": titles, "/api/launch": launch, "/api/running": force_quit, "/api/steam": steam, "/api/mods": mods, "/api/volume": set_volume, "/api/clipboard": clipboard,
         "/api/flatpak": flatpak, "/api/open": open_thing, "/api/shots/save": save_shots,
         "/api/record": record, "/api/clips/export": export_clip, "/api/autosync": auto_sync,
@@ -3832,55 +2714,75 @@ POST = {
         "/api/webinstall/cancel": webinstall_cancel,
         "/api/telemetry": frame_telemetry.update_settings, "/api/telemetry/event": frame_telemetry.page_event,
         "/api/contact": frame_contact.save, "/api/contact/prompt": frame_contact.prompt,
+        "/api/voice": frame_voice.download,
         "/api/report/preview": report_preview, "/api/report": report_send, "/api/macview": macview_action, "/api/panels": panels_action,
-        "/api/devices": lambda body: devices_post(body)}
+        "/api/devices": lambda body: devices_post(body),
+        "/api/setup/discover": lambda body: setup_discover(body),
+        "/api/setup/pair-devkit": lambda body: setup_pair_devkit(body)}
 
 
 
 
-# ---- headsets and the connection (frame_devices.py, frame_link.py) ----------
+# ---- headsets and setup (frame_setup.py) ------------------------------------
 
-def open_setup(alias, host=None):
-    """Set Up Connection for `alias` in a terminal window, as the app's menu does."""
-    if frame_host.MAC:
-        argv = ["env", f"FRAME_ALIAS={alias}", "zsh", str(HERE.parent / "scripts" / "connect.sh")]
-    else:
-        argv = [sys.executable, str(HERE / "frame_connect.py"), "--alias", alias]
-    return terminal(argv + ([host] if host else []))
+def setup_status():
+    if LOCAL:
+        return {
+            "local": True, "needs_setup": False, "ssh_available": False, "ssh_keygen_available": False,
+            "keys": {"ed25519": False, "devkit_rsa": False}, "managed_aliases": [], "configured_devices": [],
+            "has_managed_config": False, "has_saved_headset": True, "default_alias_configured": False,
+            "emptied": False, "active_alias": FRAME, "next_alias": FRAME, "mdns_tool": False, "os": "SteamOS",
+        }
+    status = frame_setup.setup_status(link=LINK, default_alias=FRAME)
+    if PRIVATE:
+        status["needs_setup"] = False
+    return status
 
 
-def devices_post(body):
-    if not LINK:
-        raise Failure("Headsets are managed from the computer app", 400)
+def setup_discover(body):
+    if LOCAL:
+        raise Failure("Connection setup runs on your computer, not on the headset", 400)
     if PRIVATE:
         raise Failure("Headsets are managed in the Frame Control app", 403)
+    extra = body.get("hosts")
+    if extra is None and body.get("host"):
+        extra = [body.get("host")]
     try:
-        # Under the work lock: nothing can start on the old headset while it switches.
-        with _work_lock:
-            return frame_link.devices_action(LINK, body, open_setup, lambda: _work[0])
-    except frame_devices.DeviceError as e:
-        raise Failure(str(e), 400)
+        return frame_setup.discover_headsets(
+            extra_hosts=extra or (),
+            port=body.get("port", 22),
+            devkit_port=frame_setup.DEVKIT_PORT,
+            link=LINK,
+        )
+    except frame_setup.SetupError as e:
+        raise Failure(str(e), 400) from None
 
 
-def devices_get(path, query):
-    if not LINK:
-        raise Failure("Headsets are managed from the computer app", 400)
-    q = parse_qs(query)
-    device = (q.get("id") or [None])[0]
+def setup_pair_devkit(body):
+    if LOCAL:
+        raise Failure("Connection setup runs on your computer, not on the headset", 400)
+    if PRIVATE:
+        raise Failure("Headsets are managed in the Frame Control app", 403)
+    wait_mode = body.get("wait_for_pairing_mode") is True
+    pairing_wait = body.get("pairing_wait", frame_setup.MAX_PAIRING_WAIT if wait_mode else 0)
     try:
-        if path == "/api/devices":
-            return dict(frame_link.devices_view(LINK), nextAlias=frame_link.next_alias(LINK))
-        if path == "/api/devices/tailscale":
-            return frame_link.tailscale_find(LINK, device)
-        return frame_link.mdns_find(LINK, device)
-    except frame_devices.DeviceError as e:
-        raise Failure(str(e), 400)
-
-
-def connection_state():
-    if not LINK:  # on the Frame itself there's nothing to find
-        return {"local": True, "phase": "connected", "version": 0}
-    return LINK.snapshot()
+        if "approval" in body:
+            return frame_setup.activate_pairing(body["approval"], LINK, _work_lock, busy=lambda: _work[0])
+        return frame_setup.pair_devkit(
+            host=body.get("host"),
+            alias=body.get("alias"),
+            port=body.get("port"),
+            user=body.get("user"),
+            devkit_port=frame_setup.DEVKIT_PORT,
+            wait_for_pairing_mode=wait_mode,
+            defer_activation=body.get("defer_activation") is True,
+            pairing_wait=pairing_wait,
+            link=LINK,
+            busy=lambda: _work[0],
+            work_lock=_work_lock,
+        )
+    except frame_setup.SetupError as e:
+        raise Failure(str(e), 400) from None
 
 
 # ---- HTTP ------------------------------------------------------------------
@@ -3893,57 +2795,6 @@ def action_of(body):
     """The action a request asked for, for diagnostics: a short word, never user data."""
     a = body.get("action") if isinstance(body, dict) else None
     return a if isinstance(a, str) and re.fullmatch(r"[a-z]{1,20}", a) else ""
-
-
-def _pipe_reader(pipe):
-    """Chunks from a pipe via a thread; select() can't wait on pipes on Windows."""
-    chunks = queue.Queue()  # unbounded: the pump never blocks, so it ends at EOF
-
-    def pump():
-        try:
-            while True:
-                chunk = pipe.read1(1 << 16) if hasattr(pipe, "read1") else os.read(pipe.fileno(), 1 << 16)
-                chunks.put(chunk)
-                if not chunk:
-                    return
-        except (OSError, ValueError):
-            chunks.put(b"")
-
-    threading.Thread(target=pump, daemon=True).start()
-    return chunks
-
-
-def _next_chunk(chunks, timeout):
-    """The next chunk, or b"" at end of stream or after `timeout` seconds of silence."""
-    try:
-        return chunks.get(timeout=timeout)
-    except queue.Empty:
-        return b""
-
-
-def push_file(path, dest="Downloads/"):
-    """Copy a file to the Frame (as scripts/push.sh): rsync where both ends have it, else scp."""
-    name = Path(path).name
-    # A large file can legitimately take more than an hour over Wi-Fi. Keep a
-    # finite deadline, but allow roughly one MiB/s plus startup time.
-    try:
-        timeout = max(3600, min(24 * 3600, int(Path(path).stat().st_size / (1 << 20)) + 600))
-    except OSError:
-        raise Failure(f"{name} is no longer available on this computer", 400) from None
-    try:
-        # Not on Windows: a Windows rsync (cwRsync, MSYS2) wouldn't take our POSIX -e quoting.
-        if not frame_host.WINDOWS and shutil.which("rsync") and ssh("command -v rsync >/dev/null && echo yes || true").strip() == "yes":
-            tool, cmd = "rsync", lambda: ["rsync", "-a", "-e", shlex.join(SSH), str(path), f"{FRAME}:{shlex.quote(dest)}"]
-        else:
-            # Modern scp uses SFTP, so the remote path isn't parsed by a shell.
-            tool, cmd = "scp", lambda: ["scp", *SSH[1:], "-r", str(path), f"{FRAME}:{dest}"]
-        r = _run_retryable_ssh(cmd, capture_output=True, stdin=subprocess.DEVNULL, text=True,
-                               encoding="utf-8", errors="replace", timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise Failure(f"Copying {name} timed out")
-    if r.returncode != 0:
-        raise openssh_failure(tool, r)
-    return f"Sent {name} to ~/{dest}"
 
 
 class ClientGone(Exception):
@@ -3998,10 +2849,12 @@ class Handler(BaseHTTPRequestHandler):
     def send_json(self, obj, status=200):
         self.send_bytes(json.dumps(obj).encode(), "application/json", status)
 
-    def send_error_json(self, message, status, apk=None):
+    def send_error_json(self, message, status, apk=None, extra=None):
         body, offline_status = error_body(message)
         if apk is not None:
             body["apk"] = apk
+        if extra:
+            body.update(extra)
         self.send_json(body, offline_status or status)
 
     def do_GET(self):
@@ -4011,6 +2864,7 @@ class Handler(BaseHTTPRequestHandler):
         path = url.path
         try:
             if path in ("/", "/index.html"):
+                frame_update_health.note_page()  # this start reached the page (update_health)
                 self.send_bytes((HERE / "index.html").read_bytes(), "text/html; charset=utf-8")
             elif path == "/headset":
                 # Dedicated, large-control UI for the opt-in SteamVR panel.
@@ -4080,14 +2934,49 @@ class Handler(BaseHTTPRequestHandler):
                         self.send_bytes(data, ctype, extension=True)
             elif path == "/api/settings/artwork":
                 self.send_json(frame_steamgriddb.settings())
+            elif path == "/api/artwork/custom":
+                with working(self.headers.get("X-Frame-Device")):
+                    self.send_json(custom_artwork_status(url.query))
+            elif path == "/api/artwork/custom/image":
+                with working(self.headers.get("X-Frame-Device")):
+                    self.send_bytes(*custom_artwork_image(url.query))
+            elif path == "/app.css":
+                self.send_bytes((HERE / 'app.css').read_bytes(), 'text/css; charset=utf-8')
+            elif path == "/connection-ui.js":
+                self.send_bytes((HERE / 'connection-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path == "/capture-ui.js":
+                self.send_bytes((HERE / 'capture-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path == "/store-ui.js":
+                self.send_bytes((HERE / 'store-ui.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path == "/input-pad.js":
+                self.send_bytes((HERE / 'input-pad.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/artwork-settings.js":
                 self.send_bytes((HERE / 'artwork-settings.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path == "/custom-artwork.js":
+                self.send_bytes((HERE / 'custom-artwork.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/steam-hls.js":
                 self.send_bytes((HERE / 'vendor/hls-1.6.13.light.min.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/control-center.js":
                 self.send_bytes((HERE / 'control-center.js').read_bytes(), 'text/javascript; charset=utf-8')
             elif path == "/nxnative.js":
                 self.send_bytes((HERE / 'nxnative.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path == "/setup-wizard.js":
+                self.send_bytes((HERE / 'setup-wizard.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path == "/community-card.js":
+                self.send_bytes((HERE / 'community-card.js').read_bytes(), 'text/javascript; charset=utf-8')
+            elif path in ("/thanks-card.js", "/what-next-card.js", "/voice-input.js", "/voice-worker.js"):
+                self.send_bytes((HERE / path[1:]).read_bytes(), 'text/javascript; charset=utf-8')
+            elif path in VOICE_VENDOR:
+                name, ctype = VOICE_VENDOR[path]
+                self.send_bytes((HERE / 'vendor' / 'transformers-4.3.2' / name).read_bytes(), ctype)
+            elif path.startswith(VOICE_MODEL_PREFIX):
+                found = frame_voice.model_file(path[len(VOICE_MODEL_PREFIX):])
+                if not found:
+                    self.send_json({"error": "the speech model isn't downloaded"}, 404)
+                else:
+                    self.send_bytes(found.read_bytes(), 'application/json' if found.suffix == '.json' else 'application/octet-stream')
+            elif path == "/api/voice":
+                self.send_json(frame_voice.state())
             elif path == "/control-center.css":
                 self.send_bytes((HERE / 'control-center.css').read_bytes(), 'text/css; charset=utf-8')
             elif path == "/assistant":
@@ -4126,10 +3015,14 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(frame_wireless.diagnose())
             elif path == "/api/connection":
                 self.send_json(connection_state())
+            elif path == "/api/connection/route":
+                self.send_json(connection_route())
             elif path == "/api/connection/events":
                 self.connection_events()
             elif path in ("/api/devices", "/api/devices/tailscale", "/api/devices/mdns"):
                 self.send_json(devices_get(path, url.query))
+            elif path == "/api/setup/status":
+                self.send_json(setup_status())
             elif path.startswith("/source-image/"):
                 from apk_sources import _images
                 try:
@@ -4223,7 +3116,8 @@ class Handler(BaseHTTPRequestHandler):
                     raise Failure("Unexpected response from Frame", 502)
                 self.send_json(state_data)
             elif path == "/api/status":
-                self.send_json(status({}))
+                attempt = self.headers.get("X-Frame-Attempt")
+                self.send_json(status({}) if attempt is None else attempt_status(self.headers.get("X-Frame-Device"), attempt))
             elif path == "/api/storage":
                 with working(self.headers.get("X-Frame-Device")):
                     try:
@@ -4272,7 +3166,7 @@ class Handler(BaseHTTPRequestHandler):
         except ClientGone:
             raise
         except Failure as e:
-            self.send_error_json(str(e), e.status, e.apk)
+            self.send_error_json(str(e), e.status, e.apk, e.extra)
         except ValueError as e:
             self.send_json({"error": str(e)}, 400)
         except frame_android.FrameError as e:
@@ -4292,6 +3186,37 @@ class Handler(BaseHTTPRequestHandler):
                 with working(meant):
                     self.send_json(self.upload())
                 return
+            ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            if path == "/api/artwork/custom" and (
+                ctype.startswith("image/")
+                or ctype == "application/octet-stream"
+                or (not ctype.startswith("application/json")
+                    and ("slot=" in urlparse(self.path).query or self.headers.get("X-Artwork-Slot")))
+            ):
+                args = parse_qs(urlparse(self.path).query)
+                kind = (args.get("kind") or [self.headers.get("X-Artwork-Kind") or ""])[0]
+                item_id = (args.get("id") or [self.headers.get("X-Artwork-Id") or ""])[0]
+                slot = (args.get("slot") or [self.headers.get("X-Artwork-Slot") or ""])[0]
+                _custom_artwork_target(kind, item_id)
+                try:
+                    frame_artwork.validate_slot(slot)
+                except ValueError as e:
+                    raise Failure(str(e), 400) from e
+                raw_len = (self.headers.get("Content-Length") or "0").strip()
+                if not (raw_len.isascii() and raw_len.isdigit()):
+                    raise Failure("invalid Content-Length", 400)
+                length = int(raw_len)
+                if length <= 0:
+                    raise Failure("Image file is empty. Upload a PNG, JPEG, or GIF image.", 400)
+                if length > frame_artwork.MAX_IMAGE:
+                    mib = length / (1024 * 1024)
+                    raise Failure(f"Image is too large ({mib:.1f} MiB). Maximum file size is 12 MiB.", 413)
+                raw = self.rfile.read(length)
+                if len(raw) != length:
+                    raise Failure("upload interrupted", 400)
+                with working(meant):
+                    self.send_json(custom_artwork_upload(kind, item_id, slot, raw))
+                return
             handler = POST.get(path)
             if not handler:
                 self.send_json({"error": "not found"}, 404)
@@ -4300,8 +3225,9 @@ class Handler(BaseHTTPRequestHandler):
             if not (raw_len.isascii() and raw_len.isdigit()):
                 raise Failure("invalid Content-Length", 400)
             length = int(raw_len)
-            if not 0 <= length <= MAX_JSON:
-                raise Failure("request body too large", 413)
+            limit = MAX_ARTWORK_JSON if path == "/api/artwork/custom" else MAX_JSON
+            if not 0 <= length <= limit:
+                raise Failure("Image is too large. Maximum file size is 12 MiB." if path == "/api/artwork/custom" else "request body too large", 413)
             body = json.loads(self.rfile.read(length) or b"{}")
             if not isinstance(body, dict):
                 raise Failure("request body must be a JSON object", 400)
@@ -4319,7 +3245,7 @@ class Handler(BaseHTTPRequestHandler):
             polled = (path, action_of(body)) in POLLS and frame_telemetry.link_failed(e)
             if e.status >= 500 and not polled:
                 frame_telemetry.diagnostic(f"POST {path} {action_of(body)}", e)
-            self.send_error_json(str(e), e.status, e.apk)
+            self.send_error_json(str(e), e.status, e.apk, e.extra)
         except (ValueError, TypeError) as e:
             self.send_json({"error": f"bad request: {e}"}, 400)
         except frame_android.FrameError as e:
@@ -4438,7 +3364,7 @@ class Handler(BaseHTTPRequestHandler):
             _live_tunnels.discard(proc)
 
     def upload(self):
-        """Raw file body. X-Filename names it; X-Mode is 'push', 'apk' (install), 'apkinfo' (read only)
+        """Raw file body. X-Filename names it; X-Mode is 'push', 'push-replace', 'apk' (install), 'apkinfo' (read only)
         or 'title' (a .zip or program to sideload: inspected and kept for /api/titles install)."""
         raw_name = unquote(self.headers.get("X-Filename", ""))
         name = os.path.basename(raw_name)
@@ -4459,7 +3385,7 @@ class Handler(BaseHTTPRequestHandler):
         backup = None
         if mode == 'android-backup':
             backup = _android_backup(self.headers.get('X-Android-Backup'))
-            if (not name.lower().endswith(('.apk', '.obb', '.xapk', '.apks', '.apkm')) or '/' in name or '\\' in name
+            if (not name.lower().endswith(('.apk', '.obb', '.xapk', '.apks', '.apkm', '.zip')) or '/' in name or '\\' in name
                     or len(backup['paths']) >= 100 or any(Path(p).name == name for p in backup['paths'])):
                 raise Failure('Choose one APK and its game data, with no duplicate filenames.', 400)
         prefix = f'{ANDROID_BACKUP_TMP}{os.getpid()}-' if backup is not None else 'frame-ui-'
@@ -4485,6 +3411,8 @@ class Handler(BaseHTTPRequestHandler):
                     backup['time'] = time.time()
                 keep = True
                 return {'message': f'Read {name}', 'token': self.headers.get('X-Android-Backup')}
+            if mode in ("push", "push-replace"):
+                dest = server_ssh.Download(dest, replace=mode == "push-replace")
             if mode == "media":
                 return push_media(dest)
             if mode == "apkinfo":
@@ -4573,7 +3501,7 @@ def main():
                     help="stop cleanly when stdin closes (the app closes it on quit; "
                          "Windows has no SIGTERM to catch)")
     args = ap.parse_args()
-    global LINK, _ONE_SERVER
+    global _ONE_SERVER
     if not LOCAL and not PRIVATE:
         # Refuse before starting daemon workers: the losing process exits through
         # Python teardown, which can race TLS work and crash instead of exit 1.
@@ -4587,8 +3515,11 @@ def main():
     frame_telemetry.start()
     frame_contact.start()
     if not LOCAL:
-        LINK = frame_link.Link(frame_devices.Registry(), env_alias=FRAME if FRAME_FROM_ENV else None,
-                               mux_base=MUX_BASE, control=CONTROL, apply=route, explain=unreachable)
+        server_ssh._set(
+            "LINK",
+            frame_link.Link(frame_devices.Registry(), env_alias=FRAME if FRAME_FROM_ENV else None,
+                            mux_base=MUX_BASE, control=CONTROL, apply=route, explain=unreachable),
+        )
         LINK.work_lock, LINK.work = _work_lock, lambda: _work[0]
         frame_report.link = LINK  # its connection summary goes in every report's diagnostics
         frame_report.start_ssh_check()  # ...with which ssh this is, found once in the background
@@ -4653,6 +3584,10 @@ def main():
     sys.stderr.flush()
     os._exit(0)
 
+
+server_ssh.bind(sys.modules[__name__])
+server_input.bind(sys.modules[__name__])
+server_android_adb.bind(sys.modules[__name__])
 
 if __name__ == "__main__":
     main()

@@ -171,8 +171,8 @@ label{display:grid;gap:6px;margin:10px 0}small{color:#b9c9d6}
 
 
 METHOD_SCRIPT = r'''
-import json, pathlib, sys
-sys.path.insert(0, str(pathlib.Path.home()/'.local/share/frame-control/headset/bundle/ui'))
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.expanduser('~'), '.local/share/frame-control/headset/bundle/ui'))
 from frame_steam import Page
 payload = json.loads(__FRAMEY_METHOD_PAYLOAD__)
 route = 'loader/call_legacy_plugin_method' if payload.get('legacy') else 'loader/call_plugin_method'
@@ -255,8 +255,8 @@ STEAM_READS = {
     })()''',
 }
 STEAM_READ_SCRIPT = r'''
-import json, pathlib, sys
-sys.path.insert(0, str(pathlib.Path.home()/'.local/share/frame-control/headset/bundle/ui'))
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.expanduser('~'), '.local/share/frame-control/headset/bundle/ui'))
 from frame_steam import Page
 page = Page()
 try:
@@ -284,8 +284,8 @@ def read_steam(ssh, plugin_id, method, receipt=None):
 
 
 EVENT_SCRIPT = r'''
-import json, pathlib, sys
-sys.path.insert(0, str(pathlib.Path.home()/'.local/share/frame-control/headset/bundle/ui'))
+import json, os, sys
+sys.path.insert(0, os.path.join(os.path.expanduser('~'), '.local/share/frame-control/headset/bundle/ui'))
 from frame_steam import Page
 payload = json.loads(sys.argv[1])
 source = __FRAMEY_EVENTS_SOURCE__

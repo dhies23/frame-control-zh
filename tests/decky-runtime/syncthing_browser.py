@@ -283,6 +283,8 @@ def wait_for_panel(browser, profile, report, bridge_started):
         port = profile/'DevToolsActivePort'
         if port.is_file():
             started = time.monotonic()
+            if 'devToolsPortSeenAfterSeconds' not in clock:
+                clock['devToolsPortSeenAfterSeconds'] = round(started-bridge_started, 3)
             attempt = dict(phase='page-connect')
             try:
                 frame_steam.CDP = 'http://127.0.0.1:'+port.read_text().splitlines()[0]+'/json'

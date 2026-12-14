@@ -23,13 +23,17 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 REPO = 'saphid/frame-control'
 PROJECT = 343535
 MAX_BODY = 65536
+ROUTES = ('primary', 'fallback')
+WORKER_MODEL = 'gpt-6.3-astra'
 SCHEMA = '''CREATE TABLE IF NOT EXISTS reports (
  id TEXT PRIMARY KEY, fingerprint TEXT NOT NULL, created INTEGER NOT NULL,
  payload TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
  attempts INTEGER NOT NULL DEFAULT 0, lease TEXT, until INTEGER);
  CREATE TABLE IF NOT EXISTS dispatches (
  report_id TEXT PRIMARY KEY, lease TEXT NOT NULL, started INTEGER NOT NULL,
- outcome TEXT NOT NULL, status INTEGER);
+ outcome TEXT NOT NULL, status INTEGER, route TEXT NOT NULL DEFAULT 'primary',
+ inspected INTEGER, fallback_started INTEGER, worker_model TEXT, worker_effort TEXT,
+ worker_tier TEXT);
  CREATE TABLE IF NOT EXISTS dispositions (
  report_id TEXT PRIMARY KEY, lease TEXT NOT NULL, finished INTEGER NOT NULL,
  disposition TEXT NOT NULL);
@@ -132,6 +136,18 @@ class Queue:
         self.path = path
         with self.connect() as db:
             db.executescript(SCHEMA)
+            # Column adds and the backfill commit together, so an interrupted or concurrent
+            # upgrade can never leave pre-upgrade deliveries looking un-inspected.
+            db.execute('BEGIN IMMEDIATE')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(dispatches)')}
+            for column, kind in (('route', "TEXT NOT NULL DEFAULT 'primary'"),
+                                 ('inspected', 'INTEGER'), ('fallback_started', 'INTEGER'),
+                                 ('worker_model', 'TEXT'), ('worker_effort', 'TEXT'), ('worker_tier', 'TEXT')):
+                if column not in columns:
+                    db.execute(f'ALTER TABLE dispatches ADD COLUMN {column} {kind}')
+            if 'inspected' not in columns:
+                # Deliveries from before this column may already have a running worker.
+                db.execute('UPDATE dispatches SET inspected=started')
             # Metadata survives queue payload retention. Upgrade existing installations.
             db.execute('INSERT OR IGNORE INTO history_events SELECT id,fingerprint, '
                        "json_extract(payload,'$.event.event'),strftime('%Y-%m-%dT%H:%M:%fZ',created,'unixepoch'),'queue' FROM reports")
@@ -269,22 +285,63 @@ class Queue:
             return {'id': row['id'], 'lease': lease, 'expires': now+7200,
                     'untrusted_report': json.loads(row['payload'])}
 
-    def inspect(self, report_id, lease, now=None):
-        now = int(time.time()) if now is None else now
-        with self.connect() as db:
-            row = self.worker_row(db, report_id, lease, now)
-        return {'untrusted_report': json.loads(row['payload']),
-                'lease_expires': row['until'], 'dispatch_outcome': row['outcome']}
+    def inspect(self, report_id, lease, now=None, route='primary', model=None, effort=None, service_tier=None):
+        """Validate the lease and record which model started on it.
 
-    def worker_row(self, db, report_id, lease, now):
-        # One parameterized gate for every worker read/write. No fallback claim or wake.
+        Both routes require the same model. A wrong model never suppresses failover.
+        Record the first worker's actual options, including missing values.
+        """
+        now = int(time.time()) if now is None else now
+        for value in (effort, service_tier):
+            if value is not None and not (isinstance(value, str) and re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,31}', value)):
+                raise ValueError('invalid model option')
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = self.worker_row(db, report_id, lease, now, route)
+            if model != WORKER_MODEL:
+                raise ValueError('wrong model for route')
+            # The first inspect proves a worker started on this route, so no fallback follows.
+            db.execute('UPDATE dispatches SET inspected=COALESCE(inspected,?),'
+                       'worker_model=?,worker_effort=?,worker_tier=? WHERE report_id=? AND worker_model IS NULL',
+                       (now, model, effort, service_tier, report_id))
+            worker = db.execute('SELECT worker_model,worker_effort,worker_tier FROM dispatches WHERE report_id=?',
+                                (report_id,)).fetchone()
+        return {'untrusted_report': json.loads(row['payload']),
+                'lease_expires': row['until'], 'dispatch_outcome': row['outcome'], 'route': route,
+                'worker': {'model': worker[0], 'effort': worker[1], 'service_tier': worker[2]}}
+
+    def begin_fallback(self, now, grace):
+        """Move one primary delivery to the fallback route if its worker never started.
+
+        A primary delivery qualifies when T3 rejected it, or when T3 accepted it but no worker
+        inspected the lease within `grace` seconds (for example the primary provider was out of
+        quota). The switch commits before any network I/O and happens at most once per lease.
+        """
+        with self.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute(
+                "SELECT r.id,r.lease FROM reports r JOIN dispatches d ON d.report_id=r.id AND d.lease=r.lease "
+                "WHERE r.state='leased' AND r.until>? AND d.route='primary' AND d.inspected IS NULL "
+                "AND (d.outcome='rejected' OR (d.outcome='accepted' AND d.started<=?)) "
+                "ORDER BY d.started LIMIT 1", (now, now - grace)).fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE dispatches SET route='fallback',outcome='uncertain',status=NULL,"
+                       'fallback_started=? WHERE report_id=?', (now, row['id']))
+            return {'id': row['id'], 'lease': row['lease']}
+
+    def worker_row(self, db, report_id, lease, now, route='primary'):
+        # One parameterized gate for every worker read/write. No claim or wake from here.
         for value in (report_id, lease):
             if not isinstance(value, str) or str(uuid.UUID(value)) != value:
                 raise ValueError('canonical UUID required')
+        if route not in ROUTES:
+            raise ValueError('unknown route')
         row = db.execute(
             "SELECT r.*,d.outcome FROM reports r JOIN dispatches d ON d.report_id=r.id AND d.lease=r.lease "
             "WHERE r.id=? AND r.lease=? AND r.state='leased' AND r.until>? "
-            "AND d.outcome IN ('accepted','uncertain')", (report_id, lease, now)).fetchone()
+            "AND d.outcome IN ('accepted','uncertain') AND d.route=?",
+            (report_id, lease, now, route)).fetchone()
         if row is None:
             raise ValueError('invalid lease or dispatch')
         body = json.loads(row['payload'])
@@ -292,11 +349,11 @@ class Queue:
             raise ValueError('wrong worker scope')
         return row
 
-    def context(self, report_id, lease, now=None):
+    def context(self, report_id, lease, now=None, route='primary'):
         """Private candidate evidence, from structural overlap, never a resolution claim."""
         now = int(time.time()) if now is None else now
         with self.connect() as db:
-            current = self.worker_row(db, report_id, lease, now)
+            current = self.worker_row(db, report_id, lease, now, route)
             report = json.loads(current['payload'])
             def signals(body):
                 p = body['event']['properties']
@@ -337,17 +394,17 @@ class Queue:
                            'Structural overlap is only a lead; inspect history and '
                            'verify shared cause before relating cases. Retention gaps are not absence of past work.'}
 
-    def investigate(self, report_id, lease, evidence, now=None):
+    def investigate(self, report_id, lease, evidence, now=None, route='primary'):
         """Save worker-authored investigation evidence, never copy raw diagnostics here."""
         now = int(time.time()) if now is None else now
         validate_investigation(evidence)
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            self.worker_row(db, report_id, lease, now)
+            self.worker_row(db, report_id, lease, now, route)
             db.execute('INSERT OR REPLACE INTO investigations VALUES(?,?,?,?)',
                        (report_id, lease, now, json.dumps(evidence, allow_nan=False)))
 
-    def finish(self, report_id, lease, now=None, disposition='completed'):
+    def finish(self, report_id, lease, now=None, disposition='completed', route='primary'):
         if not isinstance(disposition, str) or not disposition.strip() or len(disposition) > 4000:
             raise ValueError('invalid disposition')
         outcome = disposition.split(':', 1)[0].strip()
@@ -357,7 +414,7 @@ class Queue:
         now = int(time.time()) if now is None else now
         with self.connect() as db:
             db.execute('BEGIN IMMEDIATE')
-            self.worker_row(db, report_id, lease, now)
+            self.worker_row(db, report_id, lease, now, route)
             if outcome in ('blocked', 'unreproducible'):
                 row = db.execute('SELECT evidence FROM investigations WHERE report_id=? AND lease=?',
                                  (report_id, lease)).fetchone()
@@ -586,17 +643,25 @@ def main():
     inspect = sub.add_parser('inspect')
     inspect.add_argument('id')
     inspect.add_argument('lease')
+    inspect.add_argument('--route', choices=ROUTES, default='primary')
+    inspect.add_argument('--model', required=True,
+                         help=f"this run's live model; both routes require {WORKER_MODEL}")
+    inspect.add_argument('--effort', help="this run's live reasoning effort; recorded, not enforced")
+    inspect.add_argument('--service-tier', help="this run's live service tier; recorded, not enforced")
     context = sub.add_parser('context', help='private retained reports with structural overlap; leads only')
     context.add_argument('id')
     context.add_argument('lease')
+    context.add_argument('--route', choices=ROUTES, default='primary')
     investigate = sub.add_parser('investigate', help='record private evidence before blocked/unreproducible finish')
     investigate.add_argument('id')
     investigate.add_argument('lease')
     investigate.add_argument('file', help='worker-authored JSON; see automation/investigation.example.json')
+    investigate.add_argument('--route', choices=ROUTES, default='primary')
     finish = sub.add_parser('finish')
     finish.add_argument('id')
     finish.add_argument('lease')
     finish.add_argument('--disposition', required=True)
+    finish.add_argument('--route', choices=ROUTES, default='primary')
     sub.add_parser('history-list', help='list indexed groups without report text')
     history = sub.add_parser('history', help='persistent private lookup by event UUID or fingerprint')
     history.add_argument('identifier')
@@ -629,9 +694,12 @@ def main():
                     raw = source.read(32001)
                 if len(raw) > 32000:
                     raise ValueError('investigation too large')
-                queue.investigate(args.id, args.lease, json.loads(raw))
+                queue.investigate(args.id, args.lease, json.loads(raw), route=args.route)
+            elif args.command == 'inspect':
+                print(json.dumps(queue.inspect(args.id, args.lease, route=args.route, model=args.model,
+                                               effort=args.effort, service_tier=args.service_tier)))
             else:
-                print(json.dumps(getattr(queue, args.command)(args.id, args.lease)))
+                print(json.dumps(queue.context(args.id, args.lease, route=args.route)))
         except InvestigationError as error:
             parser.exit(1, 'investigation rejected: ' + str(error) + '\n')
         except (ValueError, OSError, TypeError, KeyError, AttributeError):
@@ -652,7 +720,7 @@ def main():
             parser.exit(1, 'invalid history request or scope\n')
     else:
         try:
-            queue.finish(args.id, args.lease, disposition=args.disposition)
+            queue.finish(args.id, args.lease, disposition=args.disposition, route=args.route)
         except ValueError:
             parser.exit(1, 'invalid disposition, lease, dispatch, or missing investigation evidence\n')
 

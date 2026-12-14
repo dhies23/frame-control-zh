@@ -66,7 +66,22 @@ class Media(harness.FrameTestCase):
                     self.fail(f'{error}; exit={proc.poll()}; log={Path(log_path).read_text(errors="replace")[-1200:]}')
                 status, result = request('POST', '/api/transfer', body)
                 self.assertEqual(status, 200, result)
-                self.assertEqual(result['message'], 'Sent movie sample.bin to ~/Downloads/')
+                self.assertIn('job', result)
+                self.assertTrue(result.get('cancellable'))
+
+                final = {}
+
+                def finished():
+                    nonlocal final
+                    jstatus, snap = request('GET', '/api/job?id=' + result['job'])
+                    if jstatus == 200 and snap.get('done'):
+                        final = snap
+                        return True
+                    return False
+
+                wait_for(finished, 20, 'desktop direct copy job to complete')
+                self.assertIsNone(final.get('error'), final)
+                self.assertEqual(final['message'], 'Sent to ~/Downloads/movie sample.bin')
                 self.assertEqual(ssh('cat ' + remote_file), source.read_text())
             finally:
                 if proc.poll() is None:

@@ -1,0 +1,8 @@
+{
+  "autoReview": ["open"],
+  "labels": ["ai-review"],
+  "statusCheck": false,
+  "statusCommentsEnabled": false,
+  "shouldUpdateDescription": false,
+  "fixWithAI": false
+}

@@ -1,24 +1,12 @@
 // The store's "Add a source" login handling and GitHub token field, run in node against
-// the real functions from ui/index.html. A login typed into the address must leave the
+// the real module ui/store-ui.js. A login typed into the address must leave the
 // address field (into the login fields) before anything is sent, and stay out of it.
-import { readFileSync } from "fs";
-const src = readFileSync(new URL("../../ui/index.html", import.meta.url), "utf8");
-const lines = src.split("\n");
+import { createRequire } from "module";
+const require = createRequire(import.meta.url);
+const StoreUI = require("../../ui/store-ui.js");
 const fail = msg => { console.log("FAIL " + msg); process.exit(1); };
 
-function grab(name) {
-  const start = lines.findIndex(l => new RegExp(`^(?:(?:async )?function ${name}\\(|const ${name} = )`).test(l));
-  if (start < 0) fail(`no top-level ${name} in index.html`);
-  let depth = 0;
-  for (let i = start; i < lines.length; i++) {
-    for (const c of lines[i]) depth += c === "{" ? 1 : c === "}" ? -1 : 0;
-    if (depth <= 0) return lines.slice(start, i + 1).join("\n") + "\n";
-  }
-  fail(`unbalanced ${name}`);
-}
-const { moveLogin, sourceToken } = new Function(
-  "const esc = s => String(s).replace(/[&<>\"']/g, c => `&#${c.charCodeAt(0)};`); const storeName = s => s;\n" +
-  grab("decodeLenient") + grab("moveLogin") + grab("sourceToken") + "return { moveLogin, sourceToken };")();
+const { moveLogin, sourceToken } = StoreUI;
 
 function form(url, username = "", password = "") {
   const details = { open: false };

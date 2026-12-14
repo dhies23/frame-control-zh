@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Steam Frame Guides · Frame Control</title>
+<meta name="description" content="Technical guides for Valve Steam Frame owners: WebXR in Chromium, VR APKs and Quest games in Lepton, streaming the headset view to OBS, and Tailscale remote SSH.">
+<meta name="theme-color" content="#0e141b">
+<link rel="icon" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Steam Frame Guides · Frame Control">
+<meta property="og:description" content="Verified technical guides for WebXR in Chromium, VR APKs in Lepton, OBS headset capture, and Tailscale on the Valve Steam Frame.">
+<meta property="og:image" content="https://framecontrol.fun/img/og.jpg">
+<link rel="canonical" href="https://framecontrol.fun/guides/">
+<meta property="og:url" content="https://framecontrol.fun/guides/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/css/site.css?v=20261209-discord1">
+<script src="/js/site.js?v=20261207-guides1" defer></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <nav aria-label="Sections">
+      <a href="/#features">Features</a>
+      <a href="/#setup">Setup</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a href="/guides/" aria-current="page">Guides</a>
+      <a href="/feedback/">Feedback</a>
+    </nav>
+    <div class="end">
+      <a class="btn small ghost" href="https://github.com/saphid/frame-control">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+      <a class="btn small ghost discord" href="https://discord.gg/eq8VMhqGYw">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>
+        Discord
+      </a>
+      <a class="btn small coffee" data-kofi hidden href="#" target="_blank" rel="noopener">Support</a>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <div class="wrap">
+    <nav class="crumb" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Guides</span>
+    </nav>
+
+    <div class="head">
+      <span class="kicker">Guides</span>
+      <h1>Steam Frame guides</h1>
+      <p>Verified notes, commands and known limits from Frame Control’s documentation — covering WebXR in Chromium, VR APKs in Lepton, streaming the headset view to OBS, and userspace Tailscale.</p>
+    </div>
+
+    <div class="guide-grid">
+      <article class="card guide-card">
+        <span class="tag-kicker">Browser &amp; WebXR</span>
+        <h2><a href="/guides/webxr-chromium/">WebXR in Chromium on the Steam Frame</a></h2>
+        <p>Why Flathub Chromium cannot run immersive WebXR yet, how to build and install Chromium XR with Linux OpenXR support, sandbox caveats, and measured 72 fps results.</p>
+        <div class="guide-card-foot">
+          <span class="guide-card-meta">SteamVR OpenXR · arm64 Linux</span>
+          <a class="read-more" href="/guides/webxr-chromium/">Read guide →</a>
+        </div>
+      </article>
+
+      <article class="card guide-card">
+        <span class="tag-kicker">Android &amp; Quest</span>
+        <h2><a href="/guides/vr-apks/">VR APKs and Quest games in Lepton</a></h2>
+        <p>How OpenXR Android apps reach SteamVR, what stops Quest builds, how Frame Control patches launcher categories and OpenXR 1.0 compatibility, plus Steam library artwork.</p>
+        <div class="guide-card-foot">
+          <span class="guide-card-meta">Lepton · OpenXR 1.0 · Artwork</span>
+          <a class="read-more" href="/guides/vr-apks/">Read guide →</a>
+        </div>
+      </article>
+
+      <article class="card guide-card">
+        <span class="tag-kicker">Streaming &amp; Capture</span>
+        <h2><a href="/guides/obs-headset-source/">Headset view in OBS</a></h2>
+        <p>Send SteamVR’s headset mirror and output audio to OBS on Windows, macOS or Linux over local loopback MPEG-TS, handle SteamOS PC hosts, and fix audio sync or blank sources.</p>
+        <div class="guide-card-foot">
+          <span class="guide-card-meta">Windows · macOS · Linux · Local UDP</span>
+          <a class="read-more" href="/guides/obs-headset-source/">Read guide →</a>
+        </div>
+      </article>
+
+      <article class="card guide-card">
+        <span class="tag-kicker">Remote Access</span>
+        <h2><a href="/guides/tailscale/">Tailscale: use the Frame from anywhere</a></h2>
+        <p>Install userspace Tailscale without sudo or modifying the read-only SteamOS rootfs, point your SSH alias at your tailnet, and review port exposure before enabling.</p>
+        <div class="guide-card-foot">
+          <span class="guide-card-meta">Userspace systemd · Security notes</span>
+          <a class="read-more" href="/guides/tailscale/">Read guide →</a>
+        </div>
+      </article>
+    </div>
+
+    <aside class="dl-cta wide" aria-label="Download Frame Control">
+      <div class="dl-cta-top">
+        <h2>Download Frame Control</h2>
+        <span class="os-badge" data-os-badge hidden></span>
+      </div>
+      <p>Free, open-source desktop app for Windows, Linux and macOS. Manage games, VR APKs, OBS headset capture, backups, files and SSH from your desk.</p>
+      <div class="dl-cta-actions">
+        <a class="btn primary" data-download-cta href="/#download">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+          <span data-label>Choose your computer’s download</span>
+        </a>
+        <div class="dl-platforms" aria-label="Downloads by platform">
+          <a href="/#download-windows" data-os-link="windows">Windows</a>
+          <a href="/#download-linux" data-os-link="linux">Linux</a>
+          <a href="/#download-mac" data-os-link="mac">macOS</a>
+          <a href="https://github.com/saphid/frame-control/releases">GitHub Releases</a>
+        </div>
+      </div>
+      <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>MIT licence · Not affiliated with Valve</p>
+    </aside>
+
+    <p class="guides-more">Looking for more technical notes, pairing details, or test evidence? Browse the full <a href="https://github.com/saphid/frame-control/tree/main/docs">docs directory on GitHub</a>.</p>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <div class="cols">
+      <a href="/guides/">Guides</a>
+      <a href="https://github.com/saphid/frame-control">GitHub</a>
+      <a href="https://discord.gg/eq8VMhqGYw">Discord</a>
+      <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/docs/frame-control.md">Docs</a>
+      <a href="/feedback/">Feedback</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="/privacy/">Privacy</a>
+    </div>
+    <p class="legal">© <span data-year>2026</span> saphid · MIT licence. Unofficial and not affiliated with or endorsed by Valve. Steam, Steam Frame and SteamVR are trademarks of Valve Corporation.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -1,0 +1,288 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tailscale on Steam Frame: Remote SSH &amp; Port Exposure · Frame Control</title>
+<meta name="description" content="Install userspace Tailscale on your Valve Steam Frame without sudo or modifying the read-only SteamOS rootfs, connect Frame Control over your tailnet, and review port exposure notes.">
+<meta name="theme-color" content="#0e141b">
+<link rel="icon" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Tailscale on the Steam Frame: Remote SSH &amp; Exposure Notes">
+<meta property="og:description" content="Run userspace Tailscale on Valve Steam Frame without sudo, survive SteamOS updates, and review loopback port exposure on your tailnet.">
+<meta property="og:image" content="https://framecontrol.fun/img/og.jpg">
+<link rel="canonical" href="https://framecontrol.fun/guides/tailscale/">
+<meta property="og:url" content="https://framecontrol.fun/guides/tailscale/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/css/site.css?v=20261209-discord1">
+<script src="/js/site.js?v=20261207-guides1" defer></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <nav aria-label="Sections">
+      <a href="/#features">Features</a>
+      <a href="/#setup">Setup</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a href="/guides/" aria-current="true">Guides</a>
+      <a href="/feedback/">Feedback</a>
+    </nav>
+    <div class="end">
+      <a class="btn small ghost" href="https://github.com/saphid/frame-control">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+      <a class="btn small ghost discord" href="https://discord.gg/eq8VMhqGYw">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>
+        Discord
+      </a>
+      <a class="btn small coffee" data-kofi hidden href="#" target="_blank" rel="noopener">Support</a>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <div class="wrap">
+    <nav class="crumb" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/guides/">Guides</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Tailscale</span>
+    </nav>
+
+    <div class="guide-head">
+      <span class="kicker">Remote Access</span>
+      <h1>Tailscale: use the Frame from anywhere</h1>
+      <p class="guide-lede">Install userspace Tailscale in your SteamOS user home without <code>sudo</code>, point your <code>frame</code> SSH alias at your tailnet, and review the loopback port exposure trade-offs before enabling.</p>
+      <div class="guide-meta">
+        <span>Checked 2026-09-25 · SteamOS 0.3.0 (build 20260922.6101926) · Tailscale 1.102.4</span>
+        <a href="https://github.com/saphid/frame-control/blob/main/docs/tailscale.md">Source doc on GitHub</a>
+      </div>
+    </div>
+
+    <div class="guide-layout">
+      <article class="prose">
+        <section id="commands">
+          <h2>Commands</h2>
+          <p>With Tailscale on the Frame, the <code>frame</code> SSH alias works over your tailnet, and so does everything built on it: Frame Control, the helper scripts and the Mac app. When your computer and the Frame are on the same network, Tailscale connects them directly without a relay (<code>tailscale ping frame</code> → <code>via 192.168.1.50:41641</code>, 20 ms).</p>
+          <pre><code>scripts/tailscale-on-frame.sh                 # install or update, then approve the login URL
+scripts/connect.sh frame.&lt;tailnet&gt;.ts.net     # point the alias at Tailscale (the script prints this)
+scripts/tailscale-on-frame.sh --uninstall     # remove Tailscale from the Frame</code></pre>
+          <p>If Tailscale is turned off on your computer, the tailnet alias will not resolve. Run <code>scripts/connect.sh frame.local</code> to switch back to the LAN name.</p>
+        </section>
+
+        <section id="how-its-installed">
+          <h2>How it’s installed</h2>
+          <p>There is no Tailscale Flatpak, and the SteamOS rootfs is read-only. The script installs Tailscale’s static arm64 build in the <code>steamos</code> user’s home directory and runs <code>tailscaled --tun=userspace-networking</code> as a systemd <strong>user</strong> service. It does not need <code>sudo</code>, and SteamOS updates do not touch it.</p>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Path on the Frame</th>
+                  <th>Purpose</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>~/.local/share/tailscale/&lt;version&gt;/</code></td>
+                  <td><code>tailscale</code> and <code>tailscaled</code> binaries (SHA-256 checked against <code>pkgs.tailscale.com</code>)</td>
+                </tr>
+                <tr>
+                  <td><code>~/.local/share/tailscale/current</code></td>
+                  <td>Symlink to the active version</td>
+                </tr>
+                <tr>
+                  <td><code>~/.local/share/tailscale/state/</code></td>
+                  <td>Node key and Tailscale state</td>
+                </tr>
+                <tr>
+                  <td><code>~/.local/bin/tailscale</code></td>
+                  <td>CLI wrapper pointing at the daemon socket (<code>$XDG_RUNTIME_DIR/tailscale/tailscaled.sock</code>)</td>
+                </tr>
+                <tr>
+                  <td><code>~/.config/systemd/user/tailscaled.service</code></td>
+                  <td>The systemd user service</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <p>Lingering (<code>loginctl enable-linger</code>) is enabled without <code>sudo</code> via polkit so the service can start at boot without anyone logging in. Re-running the script is safe: it restarts <code>tailscaled</code> only if the version or unit changed, and does so detached after 3 seconds (using <code>AccuracySec=100ms</code>) because the SSH session may itself be running over Tailscale.</p>
+          <p>To update to the latest stable version, run <code>scripts/tailscale-on-frame.sh</code> again. To manage the node, run <code>ssh frame '~/.local/bin/tailscale status'</code> (or <code>set</code>, <code>down</code>, <code>up</code>).</p>
+        </section>
+
+        <section id="verification-status">
+          <h2>What’s verified and what’s not</h2>
+          <div class="callout ok">
+            <span class="callout-title">Verified 2026-09-25 (SteamOS 0.3.0, build 20260922.6101926, Tailscale 1.102.4)</span>
+            <ul>
+              <li>First install and login approval (on an earlier revision of the script), registering node <code>frame</code> with a <code>100.x.y.z</code> tailnet address.</li>
+              <li>SSH over Tailscale: the Frame serves the same ED25519 host key as on <code>frame.local</code>.</li>
+              <li>Frame Control’s status and Get games work through the tailnet alias.</li>
+              <li>Current script: a no-op re-run restarts nothing; a changed unit restarts <code>tailscaled</code> 3 s after the SSH session ends and reads <code>Running</code>. The first-install guard was checked on its own.</li>
+            </ul>
+          </div>
+
+          <div class="callout warn">
+            <span class="callout-title">Not verified yet</span>
+            <ul>
+              <li>A clean first install and login end-to-end with the current script.</li>
+              <li><strong>Reaching the Frame from outside the home network:</strong> only the direct LAN path has been tested; off-LAN access remains unverified.</li>
+              <li>The service coming up automatically after a full reboot (inferred from linger plus <code>WantedBy=default.target</code>; not reboot-tested yet).</li>
+            </ul>
+          </div>
+        </section>
+
+        <section id="exposure-every-port-is-on-the-tailnet">
+          <h2>Exposure: every port is on the tailnet</h2>
+          <div class="callout caution">
+            <span class="callout-title">Read before enabling userspace Tailscale</span>
+            <p>In userspace mode, <code>tailscaled</code> passes inbound tailnet connections to the Frame’s <strong>loopback</strong> interface. Any device on your tailnet can therefore reach <strong>every</strong> listening port on the headset, including services normally restricted to loopback only.</p>
+          </div>
+
+          <p>Ports confirmed reachable from a Mac on the same tailnet (2026-09-25):</p>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Port</th>
+                  <th>Service</th>
+                  <th>Normally reachable on</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td><code>22</code></td>
+                  <td><code>sshd</code></td>
+                  <td>LAN</td>
+                </tr>
+                <tr>
+                  <td><code>8080</code></td>
+                  <td>Steam client DevTools (full control of the Steam client and account session)</td>
+                  <td>Loopback only</td>
+                </tr>
+                <tr>
+                  <td><code>27062</code></td>
+                  <td>SteamVR <code>vrserver</code></td>
+                  <td>Loopback only</td>
+                </tr>
+                <tr>
+                  <td><code>5555</code></td>
+                  <td>Lepton ADB (unauthenticated shell into Android)</td>
+                  <td>LAN</td>
+                </tr>
+                <tr>
+                  <td><code>3389</code></td>
+                  <td><code>xrdp</code></td>
+                  <td>LAN</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <h3>Ways to lock down access</h3>
+          <ul>
+            <li><strong>Block all inbound traffic temporarily:</strong> <code>tailscale set --shields-up</code> blocks every inbound connection, including SSH and Tailscale SSH (<code>--ssh</code>) — both verified.</li>
+            <li><strong>Tailnet ACL policy (recommended for shared tailnets):</strong> Tag the Frame (e.g. <code>tag:frame</code>) in the Tailscale admin console and allow only <code>tag:frame:22</code> so loopback-only ports stay private.</li>
+            <li><strong>Kernel-mode Tailscale:</strong> A root install (such as a <code>systemd-sysext</code>) avoids exposing loopback-only ports, but requires <code>sudo</code> and may not survive SteamOS updates.</li>
+          </ul>
+        </section>
+
+        <aside class="dl-cta wide" aria-label="Download Frame Control">
+          <div class="dl-cta-top">
+            <h2>Get Frame Control for your computer</h2>
+            <span class="os-badge" data-os-badge hidden></span>
+          </div>
+          <p>Set up your trusted LAN SSH connection first in the desktop app, then layer Tailscale on top once you have reviewed the port exposure notes.</p>
+          <div class="dl-cta-actions">
+            <a class="btn primary" data-download-cta href="/#download">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+              <span data-label>Choose your computer’s download</span>
+            </a>
+            <div class="dl-platforms" aria-label="Downloads by platform">
+              <a href="/#download-mac" data-os-link="mac">macOS</a>
+              <a href="/#download-windows" data-os-link="windows">Windows</a>
+              <a href="/#download-linux" data-os-link="linux">Linux</a>
+              <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+            </div>
+          </div>
+          <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>Free, open-source · MIT licence</p>
+        </aside>
+
+        <section class="related-guides" aria-label="More Steam Frame guides">
+          <h2>More Steam Frame guides</h2>
+          <div class="related-list">
+            <a href="/guides/webxr-chromium/">
+              <strong>WebXR in Chromium</strong>
+              <span>Run immersive VR180/360 web players via SteamVR OpenXR</span>
+            </a>
+            <a href="/guides/vr-apks/">
+              <strong>VR APKs in Lepton</strong>
+              <span>Run OpenXR Android and Quest APKs with automatic patching</span>
+            </a>
+            <a href="/guides/obs-headset-source/">
+              <strong>Headset view in OBS</strong>
+              <span>Stream SteamVR mirror and audio to OBS on Linux or macOS</span>
+            </a>
+          </div>
+        </section>
+      </article>
+
+      <aside class="guide-side">
+        <nav class="toc" aria-label="On this page">
+          <h2>On this page</h2>
+          <ul>
+            <li><a href="#commands">Commands</a></li>
+            <li><a href="#how-its-installed">How it’s installed</a></li>
+            <li><a href="#verification-status">Verified &amp; unverified</a></li>
+            <li><a href="#exposure-every-port-is-on-the-tailnet">Tailnet port exposure</a></li>
+          </ul>
+        </nav>
+
+        <div class="dl-cta">
+          <div class="dl-cta-top">
+            <h2>Download Frame Control</h2>
+            <span class="os-badge" data-os-badge hidden></span>
+          </div>
+          <p>Works over your <code>frame</code> SSH alias for live headset view, game installs, APKs and files.</p>
+          <a class="btn primary" data-download-cta href="/#download">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+            <span data-label>Choose your computer’s download</span>
+          </a>
+          <div class="dl-platforms" aria-label="Downloads by platform">
+            <a href="/#download-mac" data-os-link="mac">macOS</a>
+            <a href="/#download-windows" data-os-link="windows">Windows</a>
+            <a href="/#download-linux" data-os-link="linux">Linux</a>
+            <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+          </div>
+          <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>MIT licence</p>
+        </div>
+      </aside>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <div class="cols">
+      <a href="/guides/">Guides</a>
+      <a href="https://github.com/saphid/frame-control">GitHub</a>
+      <a href="https://discord.gg/eq8VMhqGYw">Discord</a>
+      <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/docs/frame-control.md">Docs</a>
+      <a href="/feedback/">Feedback</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="/privacy/">Privacy</a>
+    </div>
+    <p class="legal">© <span data-year>2026</span> saphid · MIT licence. Unofficial and not affiliated with or endorsed by Valve. Steam, Steam Frame and SteamVR are trademarks of Valve Corporation.</p>
+  </div>
+</footer>
+</body>
+</html>

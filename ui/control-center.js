@@ -79,8 +79,8 @@
       keywords:'电影 照片 sbs ou 3d splat 高斯 影院 媒体 播放器', links:[['#media','打开媒体播放器']],
       guidance:'尚不支持拖动进度、字幕、原生 HEIC/MPO 和大型 splat 场景。'},
     {id:'flatpak', category:'apps', icon:'apps', title:'Linux 桌面应用', kind:'flow', label:'现有控制',
-      description:'按 Flathub ID 安装用户 Flatpak，选择 VLC、Moonlight 等快捷项，并管理已安装应用。',
-      keywords:'flatpak firefox vlc remmina moonlight flathub 安装 移除', links:[['#linuxApps','管理 Linux 应用']]},
+      description:'按 Flathub ID 安装 ARM64 用户级 Flatpak，可从 Chromium、Vesktop、Jellyfin、VLC、Moonlight 等已验证的推荐应用中选择，并管理已安装的应用。',
+      keywords:'flatpak firefox chromium vesktop discord jellyfin retroarch flatseal vlc remmina moonlight flathub arm64 aarch64 install remove', links:[['#linuxApps','管理 Linux 应用']]},
     {id:'connection', category:'network', icon:'network', title:'头显与地址', kind:'flow', label:'现有控制',
       description:'管理头显、局域网、USB-C、mDNS 和 Tailscale 地址。查看连接尝试记录，选择要控制的设备。',
       keywords:'wifi wi-fi 网络 ip ssh 配对 密钥 发现 别名 tailscale usb 离线 重新连接', links:[['#devices','管理头显','desktop'],['#connection','连接详情']],
@@ -102,11 +102,11 @@
       keywords:'遥测 分析 诊断 同意 数据 跟踪 邮箱 联络 退出', links:[['#privacy','隐私设置']]},
     {id:'artwork', category:'companion', icon:'image', title:'库封面图', kind:'flow', label:'伴侣端设置',
       description:'配置可选的 SteamGridDB 密钥或刷新封面图。没有密钥时，源图片和生成的图片仍可用。',
-      keywords:'cover image artwork 封面 图片 steamgriddb api key 密钥 library 库 art 图 refresh 刷新', links:[['#artworkSettings','封面图设置']]},
+      keywords:'封面 图片 steamgriddb api 密钥 库 图 刷新', links:[['#artworkSettings','封面图设置']]},
     {id:'assistant', category:'companion', icon:'spark', title:'助手与智能体', kind:'flow', label:'可选工具',
       description:'使用你自己的模型端点，审阅建议的操作。在你选择启用前，不会向模型发送任何内容；受保护的操作需要批准。',
       keywords:'ai mcp 模型 端点 智能体 批准 聊天 助手', links:[['/assistant','打开助手']]},
-    {id:'support', category:'companion', icon:'help', title:'更新与诊断', kind:'flow', label:'配套设置',
+    {id:'support', category:'companion', icon:'help', title:'更新与诊断', kind:'flow', label:'伴侣端设置',
       description:'在桌面应用中检查 Frame Control 更新，或生成私密的问题报告。发送前请先查看诊断预览。',
       keywords:'应用 版本 问题 反馈 支持 更新 日志 错误 报告 许可', links:[['#privacy','更新与问题报告']]},
   ];
@@ -146,7 +146,7 @@
     const charging = b.status === 'Charging';
     const full = b.status === 'Full';
     const batteryState = !sample ? '连接后可读取电量和功率' : !s.battery ? '电池传感器不可用' :
-      full ? '已充满' : charging ? '充电中' : b.status === 'Not charging' || idle ? (s.power ? '已插电 · 未充电' : '未充电') : b.status === 'Discharging' ? (s.power ? '已插电 · 电池供电' : '电池供电') : '充电状态不可用';
+      full ? '已充满' : charging ? 'Charging' : b.status === 'Not charging' || idle ? (s.power ? '已插电 · 未充电' : 'Not charging') : b.status === 'Discharging' ? (s.power ? '已插电 · 电池供电' : '电池供电') : '充电状态不可用';
     return {
       battery:number(capacity, '%'), batteryDetail:batteryState,
       storage:h ? gib(h.free) : '不可用', storageDetail:h ? `${gib(h.total)} 总容量 · 用户存储` : '用户存储不可用',

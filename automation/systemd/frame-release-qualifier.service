@@ -1,0 +1,22 @@
+[Unit]
+Description=Qualify the newest Frame Control release draft (saphid/frame-control); never publishes
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/Services/frame-control-qualifier
+ExecStart=/usr/bin/python3 %h/Services/frame-control-qualifier/scripts/release-qualifier.py --state-dir %h/.local/state/frame-control-qualifier
+Environment=PYTHONDONTWRITEBYTECODE=1 GH_NO_UPDATE_NOTIFIER=1
+UMask=0077
+# The installer audit downloads ten installers and the smoke can take 45 minutes.
+TimeoutStartSec=2h
+# Stop signals go to the qualifier only. It turns them into one SIGINT for the
+# headset smoke, whose cleanup removes its titles and releases only its own
+# /tmp/frame-test.lock; that cleanup gets 5 minutes before anything is killed.
+KillMode=mixed
+TimeoutStopSec=6min
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.local/state/frame-control-qualifier
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6

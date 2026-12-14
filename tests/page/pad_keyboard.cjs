@@ -1,9 +1,9 @@
-// Production keyboard handlers; only DOM/HTTP boundaries are replaced. Expected
-// codes below come from Linux input-event-codes.h, not from the page's table.
+// Production keyboard handlers from ui/input-pad.js; only DOM/HTTP boundaries are replaced.
+// Expected codes below come from Linux input-event-codes.h, not from the module's table.
 const {readFileSync} = require('node:fs');
-const vm = require('node:vm');
 const assert = require('node:assert/strict');
 const test = require('node:test');
+const InputPad = require('../../ui/input-pad.js');
 const html = readFileSync(require('node:path').join(__dirname, '../../ui/index.html'), 'utf8');
 function between(start, end) {
   const a = html.indexOf(start), b = html.indexOf(end, a);
@@ -11,32 +11,53 @@ function between(start, end) {
   return html.slice(a, b);
 }
 function fixture() {
-  const events = [], listeners = {}, elements = {};
+  const sent = [], listeners = {}, elements = {};
   const on = (target, name, fn) => (listeners[target + ':' + name] ||= []).push(fn);
-  const el = id => elements[id] ||= {classList:{remove(){}, toggle(){}}, addEventListener:(name, fn)=>on(id, name, fn)};
-  const context = vm.createContext({pad:{state:'ready', captured:true, keys:new Set(), queue:[], sending:false},
-    padSend:e=>events.push(JSON.parse(JSON.stringify(e))),
-    padStart(){context.pad.state='starting';}, padShow(){}, $:el,
-    window:{frameApp:{captureKeys(){}}, addEventListener:(name, fn)=>on('window', name, fn)},
-    document:{hidden:false, pointerLockElement:null, addEventListener:(name, fn)=>on('document', name, fn),
-      querySelector:el, exitPointerLock(){}},
-    padType:el('padType')});
-  vm.runInContext(between('const EVDEV = ', 'const CTRL_BUTTONS = '), context);
-  vm.runInContext(between('const PAD_SPECIAL = ', 'const IS_MAC = '), context);
-  vm.runInContext(between('const PAD_MODIFIERS = ', '// Touch: one finger'), context);
-  vm.runInContext(between('// Capture phase, so the page', '// The text field: each keystroke'), context);
-  vm.runInContext(between('document.addEventListener("pointerlockchange", () => {', '$("padArea").addEventListener("mousedown"'), context);
-  vm.runInContext(between('padType.addEventListener("keydown", e => {', '// The caret stays after the space'), context);
-  vm.runInContext(between('document.querySelector("#pad .pad-keys").addEventListener', 'clientPreferences.ready.then'), context);
-  function fire(target, type, event={}) {
-    const e = {ctrlKey:false, altKey:false, shiftKey:false, metaKey:false,
-      preventDefault(){this.prevented=true;}, stopImmediatePropagation(){}, stopPropagation(){}, ...event};
+  const el = id => elements[id] ||= {
+    id, textContent: '', value: '', hidden: false, disabled: false,
+    classList: {remove() {}, toggle() {}},
+    addEventListener: (name, fn) => on(id, name, fn),
+  };
+  const win = {
+    frameApp: {captureKeys() {}},
+    addEventListener: (name, fn) => on('window', name, fn),
+  };
+  const doc = {
+    hidden: false,
+    pointerLockElement: null,
+    addEventListener: (name, fn) => on('document', name, fn),
+    querySelector: el,
+    exitPointerLock() {},
+  };
+  const ui = InputPad.mount({
+    document: doc,
+    window: win,
+    $: el,
+    api: (_path, body) => {
+      if (body?.events) sent.push(...body.events.map(e => JSON.parse(JSON.stringify(e))));
+      return new Promise(() => {});
+    },
+    setTimeout: () => 0,
+    clearTimeout() {},
+    shared: {devGen: 0},
+  });
+  ui.pad.state = 'ready';
+  ui.pad.captured = true;
+  function fire(target, type, event = {}) {
+    const e = {ctrlKey: false, altKey: false, shiftKey: false, metaKey: false,
+      preventDefault() { this.prevented = true; }, stopImmediatePropagation() {}, stopPropagation() {}, ...event};
     for (const fn of listeners[target + ':' + type] || []) fn(e);
     return e;
   }
-  return {context, events, el, fire,
-    key:(code, down, flags={})=>fire('window', down?'keydown':'keyup', {code, key:code, ...flags}),
-    shortcut:name=>{el('padShortcut').value=name;el('padSendShortcut').onclick();}};
+  return {
+    ui,
+    context: {pad: ui.pad, document: doc, window: win},
+    get events() { return [...sent, ...ui.pad.queue.map(e => JSON.parse(JSON.stringify(e)))]; },
+    el,
+    fire,
+    key: (code, down, flags = {}) => fire('window', down ? 'keydown' : 'keyup', {code, key: code, ...flags}),
+    shortcut: name => { el('padShortcut').value = name; el('padSendShortcut').onclick(); },
+  };
 }
 const tap = codes => [...codes.map(key=>[key,true]), ...[...codes].reverse().map(key=>[key,false])];
 function vectors() {
@@ -131,7 +152,7 @@ else {
   test('pending Unicode/text input blocks raw capture/menu until drained',()=>{
     for (const pending of [{queued:1},{sending:true},{queue:[{key:'é'}]}]) {
       const f=fixture();Object.assign(f.context.pad,pending);f.shortcut('terminal');
-      assert.deepEqual(f.events,[]);assert.match(f.el('padHint').textContent,/Wait for queued input/);
+      assert.deepEqual(f.events,pending.queue||[]);assert.match(f.el('padHint').textContent,/Wait for queued input/);
     }
   });
   test('text-field plain typing and IME remain beforeinput responsibilities',()=>{

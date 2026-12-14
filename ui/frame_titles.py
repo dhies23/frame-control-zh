@@ -658,16 +658,25 @@ def _ensure_utils():
     return True
 
 
-def _copy_tree(src, dest, timeout=3 * 3600, delete=False):
-    """Copy a local folder's contents to dest on the Frame (dest ends up a copy of src).
+def _copy_tree(src, dest, timeout=3 * 3600, previous=None):
+    """Copy a local folder's contents to a fresh dest on the Frame.
 
     rsync where installed (not on Windows; see server.push_file), else scp -r
-    into a fresh dest, which is what Windows has. dest must be a plain path.
+    on Windows. Reuse files from a previous build only if both their contents
+    and their final permissions match. dest must be a plain path.
     """
     name = os.path.basename(src.rstrip('/\\'))
     opts = frame_android.SSH_OPTS           # read now: the server swaps in its multiplexed options
     if _rsync():
-        cmd = ['rsync', '-a', *(['--delete'] if delete else []), '-e', shlex.join(['ssh', *opts]),
+        reuse = []
+        if previous:
+            try:
+                options = subprocess.run(['rsync', '--help'], capture_output=True, timeout=5).stdout
+            except (OSError, subprocess.TimeoutExpired):
+                options = b''
+            if b'--link-dest' in options and b'--chmod' in options:
+                reuse = ['-c', '--chmod=Du=rwx,Dgo=rx,Fu=rwx,Fog=rx', f'--link-dest={previous}']
+        cmd = ['rsync', '-a', *reuse, '-e', shlex.join(['ssh', *opts]),
                src.rstrip('/') + '/', f'{frame_android.FRAME}:{dest.rstrip("/")}/']
     else:
         # scp -r copies src *into* dest when dest exists, so dest must not.
@@ -687,6 +696,19 @@ def _copy_tree(src, dest, timeout=3 * 3600, delete=False):
 def _rsync():
     # Not on Windows: a Windows rsync (cwRsync, MSYS2) wouldn't take the POSIX -e quoting.
     return not frame_host.WINDOWS and bool(shutil.which('rsync'))
+
+
+def _publish_title(part, directory, existed):
+    if not existed:
+        ssh(f'mv -T {part} {directory}', timeout=120)
+        return
+    ssh('python3 -', input=f'''
+import ctypes, os
+libc = ctypes.CDLL(None, use_errno=True)
+AT_FDCWD, RENAME_EXCHANGE = -100, 2
+if libc.renameat2(AT_FDCWD, {part.encode()!r}, AT_FDCWD, {directory.encode()!r}, RENAME_EXCHANGE):
+    raise SystemExit('Could not replace the installed game: ' + os.strerror(ctypes.get_errno()))
+''', timeout=120)
 
 
 _install_lock = threading.Lock()
@@ -745,31 +767,34 @@ def _install(plan, step, artwork=None):
     images, warnings = frame_android.frame_artwork.prepare(plan['name'], icon, artwork)
     step("Syncing Valve's devkit tools to the Frame", 0.02)
     ensure_utils()
-    existed = ssh(f'test -d {GAMES}/{gid} && echo yes || true', timeout=30).strip() == 'yes'
+    existed = ssh(f'test -d {GAMES}/{gid} && test -n "$(find {GAMES}/{gid} -mindepth 1 -maxdepth 1 -print -quit)" '
+                  '&& echo yes || true', timeout=30).strip() == 'yes'
     step('Preparing the title folder', 0.05)
     ready = _json_out(ssh(devkit_script('prepare-upload', f'--gameid {gid}'), timeout=60),
                       'steamos-prepare-upload', expect=dict)
     directory = str(ready.get('directory') or '')
     if not DIR_RE.fullmatch(directory) or not directory.endswith(f'/{GAMES}/{gid}'):
         raise FrameError(f'steamos-prepare-upload returned an unexpected folder {directory!r}')
-    registered = False
-    library_ready, shortcut, steam_registered = False, None, False
+    published = library_ready = False
+    new_shortcut = None
+    part = f"{directory.rsplit('/', 1)[0]}/.{gid}.{os.urandom(8).hex()}.upload"
     try:
         step(f"Copying {plan['size'] / 1e6:.0f} MB to the Frame", 0.1)
-        if _rsync():
-            _copy_tree(plan['root'], directory, delete=True)
-        else:
-            part = f"{directory.rsplit('/', 1)[0]}/.{gid}.upload"
-            _copy_tree(plan['root'], part)
-            ssh(f'rm -rf {directory} && mv {part} {directory}', timeout=120)
+        _copy_tree(plan['root'], part, previous=directory if existed else None)
         # Same modes Valve's client gives an upload (rsync --chmod=Du=rwx,Dgo=rx,Fu=rwx,Fog=rx).
-        ssh(f'chmod -R 755 {directory}', timeout=300)
+        ssh(f'chmod -R 755 {part}', timeout=300)
         launch_target = plan['target']
         if direct_fex:
             launch_target = FEX_LAUNCHER
-            ssh(f'cat > {directory}/{FEX_LAUNCHER}', input=fex_launcher(plan['target']), timeout=30)
-            ssh(f'chmod 755 {directory}/{FEX_LAUNCHER}', timeout=30)
+            ssh(f'cat > {part}/{FEX_LAUNCHER}', input=fex_launcher(plan['target']), timeout=30)
+            ssh(f'chmod 755 {part}/{FEX_LAUNCHER}', timeout=30)
+        _publish_title(part, directory, existed)
+        published = True
         step('Registering with Steam', 0.9)
+        try:
+            prior_shortcuts = {_shortcut_id(entry) for entry in _steam_shortcuts()}
+        except FrameError:
+            prior_shortcuts = None
         parms = shortcut_parms(gid, directory, launch_target, plan['runtime'])
         reply = _json_out(ssh(f'{PY}steam-client-create-shortcut --parms {shlex.quote(json.dumps(parms))}',
                               timeout=90), 'steam-client-create-shortcut', expect=dict)
@@ -779,15 +804,15 @@ def _install(plan, step, artwork=None):
                 # Until art is applied: the only entries automatic backfill may touch.
                 'art_pending': True}
         ssh(f'cat > {GAMES}/{gid}-framecontrol.json', input=json.dumps(meta, indent=1), timeout=30)
-        registered = True                    # the files stay: Steam registers them once it's running
         if 'error' in reply:
             err = str(reply['error']).strip().rstrip('.')
             hint = ' With Steam running on the Frame, install it again.' if 'not running' in err else ''
             raise FrameError(f"Uploaded, but Steam didn't register it: {err}.{hint}")
-        steam_registered = True
         shortcut = _library_shortcut(gid, directory)
         if not shortcut:
             raise FrameError('Steam registered the title but its shortcut is not available for mandatory artwork; retry install')
+        if prior_shortcuts is not None and shortcut not in prior_shortcuts:
+            new_shortcut = shortcut
         result = frame_android.apply_library(shortcut, plan['name'], directory + '/.frame-artwork', images,
                                              category='Sideloaded', details={'source': plan['source']})
         meta.update(shortcut=shortcut, artwork=result.get('artwork', {}), art_pending=False,
@@ -798,24 +823,39 @@ def _install(plan, step, artwork=None):
         meta.update(runtime_label=RUNTIMES[plan['runtime']]['label'], steam=str(reply.get('success', '')).strip())
         return meta
     finally:
-        if steam_registered and not library_ready and not existed:
-            # A newly registered title must not remain as a blank library tile. Cleanup
-            # failures are swallowed so the error that got us here is the one reported.
+        try:
+            ssh(f'rm -rf {part}', timeout=120)
+        except FrameError:
+            pass
+        if new_shortcut and not library_ready:
             try:
-                if shortcut:
-                    frame_android.shortcut_tool('remove', str(shortcut))
-                else:
-                    ssh(devkit_script('delete', f'--delete-title {gid}'), timeout=120)
+                frame_android.shortcut_tool('remove', str(new_shortcut))
             except FrameError:
                 pass
-            registered = False
-        if not registered and not existed:
-            # A first install that failed part-way: don't leave an orphan folder behind.
+        if not published and not existed:
             try:
-                ssh(f'rm -rf {GAMES}/{gid} {GAMES}/.{gid}.upload {_json_files(gid)}', timeout=60)
+                ssh(f'rmdir -- {directory} 2>/dev/null || true', timeout=60)
             except FrameError:
                 pass
 
+
+def _steam_shortcuts():
+    try:
+        raw_shortcuts = json.loads(frame_android.shortcut_tool('list'))
+    except ValueError as e:
+        raise FrameError(f'shortcut list was not valid JSON: {e}')
+    if not isinstance(raw_shortcuts, list):
+        raise FrameError('shortcut list was not a list')
+    return raw_shortcuts
+
+
+def _shortcut_id(entry):
+    appid = entry.get('appid') if isinstance(entry, dict) else None
+    if isinstance(appid, str) and re.fullmatch(r'[0-9]{1,10}', appid):
+        appid = int(appid)
+    if type(appid) is not int or not 0 < appid < 2**32:
+        raise FrameError('invalid Steam shortcut id')
+    return appid
 
 
 def _library_shortcut(gid, directory):
@@ -825,13 +865,7 @@ def _library_shortcut(gid, directory):
     so after the saved id this matches the shortcut's executable or start folder inside directory.
     Never by display name: another non-Steam shortcut could share it and would be renamed or deleted.
     """
-    try:
-        raw_shortcuts = json.loads(frame_android.shortcut_tool('list'))
-    except ValueError as e:
-        raise FrameError(f'shortcut list was not valid JSON: {e}')
-    if not isinstance(raw_shortcuts, list):
-        raise FrameError('shortcut list was not a list')
-    shortcuts = [s for s in raw_shortcuts if isinstance(s, dict)]
+    shortcuts = [s for s in _steam_shortcuts() if isinstance(s, dict)]
     matches = [s for s in shortcuts if s.get('devkit_gameid') == gid]
     if not matches:
         try:
@@ -851,17 +885,85 @@ def _library_shortcut(gid, directory):
         raise FrameError('ambiguous Steam shortcut for ' + gid)
     if not matches:
         return None
-    appid = matches[0].get('appid')
-    if isinstance(appid, bool):
-        raise FrameError('invalid Steam shortcut id for ' + gid)
-    try:
-        return int(appid)
-    except (TypeError, ValueError):
-        raise FrameError('invalid Steam shortcut id for ' + gid)
+    return _shortcut_id(matches[0])
 
 
 def _home():
     return ssh('echo $HOME', timeout=30).strip()
+
+
+def _load_meta(gid):
+    gid = _check_id(gid)
+    try:
+        meta = json.loads(ssh(f'cat {GAMES}/{gid}-framecontrol.json', timeout=30))
+    except (FrameError, ValueError):
+        meta = None
+    if not isinstance(meta, dict):
+        raise FrameError(f'{gid} was not installed by Frame Control')
+    return gid, meta
+
+
+def _read_title_art(directory):
+    script = frame_android.cached_art_script(directory + '/.frame-artwork') + f"""
+icon = ''
+for name in ('icon.png', 'logo.png'):
+    try:
+        with open(os.path.join({directory!r}, name), 'rb') as f:
+            icon = base64.b64encode(f.read(12 * 1024 * 1024 + 1)).decode()
+        break
+    except OSError:
+        pass
+print(json.dumps({{'artwork': cached, 'custom_artwork': custom, 'icon': icon}}))
+"""
+    found = _json_out(ssh('python3 -', input=script, timeout=60), 'the title artwork', expect=dict)
+    cached = {}
+    raw_art = found.get('artwork')
+    if isinstance(raw_art, dict):
+        for k, v in raw_art.items():
+            if isinstance(k, str) and isinstance(v, str):
+                try:
+                    cached[k] = base64.b64decode(v, validate=True)
+                except (binascii.Error, ValueError):
+                    pass
+    custom = frame_android._decode_art_map(found.get('custom_artwork'), allowed=set(frame_android.frame_artwork.SLOTS))
+    icon = None
+    raw_icon = found.get('icon')
+    if isinstance(raw_icon, str) and raw_icon:
+        try:
+            icon = base64.b64decode(raw_icon, validate=True) or None
+        except (binascii.Error, ValueError):
+            icon = None
+    return cached, custom, icon
+
+
+def _refresh_art_locked(gid, artwork=None, fill_only=False, custom_update=None, use_provider=True):
+    gid, meta = _load_meta(gid)
+    directory = f'{_home()}/{GAMES}/{gid}'
+    cached, custom, icon = _read_title_art(directory)
+    if custom_update:
+        custom.update(custom_update)
+    name = str(meta.get('name') or gid)
+    prepare_kwargs = {}
+    if custom:
+        prepare_kwargs['custom'] = custom
+    if not use_provider:
+        prepare_kwargs['use_provider'] = False
+    images, warnings = frame_android.frame_artwork.prepare(
+        name, icon, artwork if artwork is not None else cached, **prepare_kwargs)
+    shortcut = _library_shortcut(gid, directory)
+    if not shortcut:
+        raise FrameError(f"Steam hasn't registered {gid} yet; with Steam running on the Frame, refresh again")
+    apply_kwargs = {}
+    if custom:
+        apply_kwargs['custom_slots'] = set(custom)
+    result = frame_android.apply_library(shortcut, name, directory + '/.frame-artwork', images,
+                                         category='Sideloaded', details={'source': meta.get('source')},
+                                         fill_only=fill_only, **apply_kwargs)
+    meta.update(shortcut=shortcut, artwork=result.get('artwork', {}), custom_artwork=sorted(custom),
+                art_pending=False, library_warnings=warnings + result.get('warnings', []),
+                artwork_refreshed=time.strftime('%Y-%m-%dT%H:%M:%S'))
+    ssh(f'cat > {GAMES}/{gid}-framecontrol.json', input=json.dumps(meta, indent=1), timeout=30)
+    return meta, directory
 
 
 def refresh_art(gid=None, artwork=None, fill_only=False):
@@ -879,55 +981,46 @@ def refresh_art(gid=None, artwork=None, fill_only=False):
                 results.append({'id': t['id'], 'name': t['name'], 'error': str(e) or type(e).__name__})
         return results
     with _install_lock:
-        gid = _check_id(gid)
-        try:
-            meta = json.loads(ssh(f'cat {GAMES}/{gid}-framecontrol.json', timeout=30))
-        except (FrameError, ValueError):
-            meta = None
-        if not isinstance(meta, dict):
-            raise FrameError(f'{gid} was not installed by Frame Control')
-        directory = f'{_home()}/{GAMES}/{gid}'
-        script = frame_android.cached_art_script(directory + '/.frame-artwork') + f"""
-icon = ''
-for name in ('icon.png', 'logo.png'):
-    try:
-        with open(os.path.join({directory!r}, name), 'rb') as f:
-            icon = base64.b64encode(f.read(12 * 1024 * 1024 + 1)).decode()
-        break
-    except OSError:
-        pass
-print(json.dumps({{'artwork': cached, 'icon': icon}}))
-"""
-        found = _json_out(ssh('python3 -', input=script, timeout=60), 'the title artwork', expect=dict)
-        cached = {}
-        raw_art = found.get('artwork')
-        if isinstance(raw_art, dict):
-            for k, v in raw_art.items():
-                if isinstance(k, str) and isinstance(v, str):
-                    try:
-                        cached[k] = base64.b64decode(v, validate=True)
-                    except (binascii.Error, ValueError):
-                        pass
-        icon = None
-        raw_icon = found.get('icon')
-        if isinstance(raw_icon, str) and raw_icon:
-            try:
-                icon = base64.b64decode(raw_icon, validate=True) or None
-            except (binascii.Error, ValueError):
-                icon = None
-        name = str(meta.get('name') or gid)
-        images, warnings = frame_android.frame_artwork.prepare(name, icon, artwork if artwork is not None else cached)
-        shortcut = _library_shortcut(gid, directory)
-        if not shortcut:
-            raise FrameError(f"Steam hasn't registered {gid} yet; with Steam running on the Frame, refresh again")
-        result = frame_android.apply_library(shortcut, name, directory + '/.frame-artwork', images,
-                                             category='Sideloaded', details={'source': meta.get('source')},
-                                             fill_only=fill_only)
-        meta.update(shortcut=shortcut, artwork=result.get('artwork', {}), art_pending=False,
-                    library_warnings=warnings + result.get('warnings', []),
-                    artwork_refreshed=time.strftime('%Y-%m-%dT%H:%M:%S'))
-        ssh(f'cat > {GAMES}/{gid}-framecontrol.json', input=json.dumps(meta, indent=1), timeout=30)
+        meta, _ = _refresh_art_locked(gid, artwork=artwork, fill_only=fill_only)
         return meta
+
+
+def artwork_status(gid):
+    gid, meta = _load_meta(gid)
+    directory = f'{_home()}/{GAMES}/{gid}/.frame-artwork'
+    return frame_android.inspect_artwork_dir(directory, str(meta.get('name') or gid), 'title', gid)
+
+
+def artwork_image(gid, slot):
+    gid, _ = _load_meta(gid)
+    directory = f'{_home()}/{GAMES}/{gid}/.frame-artwork'
+    return frame_android.read_artwork_image(directory, slot)
+
+
+def set_custom_artwork(gid, slot, data):
+    """Validate and apply a user-uploaded custom image for one Steam artwork slot of a sideloaded title."""
+    slot = frame_android.frame_artwork.validate_slot(slot)
+    ext, width, height, normalized = frame_android.frame_artwork.validate_custom_image(data)
+    with _install_lock:
+        meta, directory = _refresh_art_locked(gid, fill_only=False, custom_update={slot: normalized}, use_provider=False)
+        status = frame_android.inspect_artwork_dir(directory + '/.frame-artwork', str(meta.get('name') or gid), 'title', gid)
+        status['warnings'] = meta.get('library_warnings', [])
+        status['uploaded'] = {'slot': slot, 'ext': ext, 'width': width, 'height': height, 'size_bytes': len(normalized)}
+        return status
+
+
+def reset_custom_artwork(gid, slot=None):
+    """Reset one or all custom artwork slots of a sideloaded title back to automatic / SteamGridDB art."""
+    if slot is not None:
+        slot = frame_android.frame_artwork.validate_slot(slot)
+    with _install_lock:
+        gid, _ = _load_meta(gid)
+        art_dir = f'{_home()}/{GAMES}/{gid}/.frame-artwork'
+        frame_android.clear_custom_art(art_dir, slot)
+        meta, directory = _refresh_art_locked(gid, fill_only=False, use_provider=True)
+        status = frame_android.inspect_artwork_dir(directory + '/.frame-artwork', str(meta.get('name') or gid), 'title', gid)
+        status['warnings'] = meta.get('library_warnings', [])
+        return status
 
 
 LIST_SCRIPT = r'''
@@ -964,6 +1057,9 @@ def list_titles():
         meta = t.get('meta') if isinstance(t.get('meta'), dict) else {}
         argv = t.get('argv') if isinstance(t.get('argv'), list) else []
         alias = str(settings.get('compat_tool') or '')
+        raw_custom = meta.get('custom_artwork')
+        custom_artwork = ([s for s in raw_custom if isinstance(s, str) and s in frame_android.frame_artwork.SLOTS]
+                          if isinstance(raw_custom, list) else [])
         titles.append({'id': gid, 'name': str(meta.get('name') or gid),
                        'target': str(meta.get('target') or (argv[0] if argv else '')),
                        'runtime': alias, 'runtime_label': RUNTIMES.get(alias, {}).get('label', alias or 'not set'),
@@ -971,7 +1067,8 @@ def list_titles():
                        'installed': meta.get('installed'), 'registered': isinstance(t.get('settings'), dict),
                        'frame_control': bool(meta),
                        # Only a title whose install couldn't apply art; older installs have no flag and keep theirs.
-                       'art_pending': bool(meta.get('art_pending')), 'art_missing': bool(meta.get('art_pending'))})
+                       'art_pending': bool(meta.get('art_pending')), 'art_missing': bool(meta.get('art_pending')),
+                       'custom_artwork': custom_artwork})
     return titles
 
 

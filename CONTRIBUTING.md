@@ -5,8 +5,12 @@ This guide exists to save both sides time. The process is borrowed from
 
 ## Just want to report something?
 
-Use the [feedback form](https://frame-control.pages.dev/feedback/). It needs no
-GitHub account, and what you send becomes an issue here that stays open.
+Use the [feedback form](https://framecontrol.fun/feedback/). It needs no
+GitHub account, and what you send becomes an issue here.
+
+For questions, help or a chat, join the
+[Frame Control Discord](https://discord.gg/eq8VMhqGYw). Bugs and ideas still go through
+the form or an issue so they're tracked.
 
 ## The One Rule
 
@@ -16,20 +20,24 @@ and how it interacts with the rest of the app, your PR will be closed.
 Using AI to write code is fine. Submitting AI-generated slop you don't
 understand is not.
 
-## Contribution gate
+## How issues and PRs are reviewed
 
-Issues and PRs opened on GitHub by new contributors are auto-closed by default.
-A maintainer reviews auto-closed issues regularly and reopens worthwhile ones.
-Issues that don't meet the quality bar below won't be reopened or get a reply.
+Nothing is closed automatically. Issues and PRs from new contributors stay open
+with the `untriaged` label until a maintainer has read them. This is a hobby
+project with one maintainer, so a reply can take a while.
 
-Approval happens through maintainer replies on issues:
+A maintainer can reply on an issue to skip that label for you next time:
 
-- `lgtmi`: your future issues won't be auto-closed
-- `lgtm`: your future issues and PRs won't be auto-closed
+- `lgtmi`: your future issues
+- `lgtm`: your future issues and PRs
 
 The word must be at the start of the reply (optionally after one or more
-`@username` mentions) or at the end. Only `lgtm` lets you open PRs. Approved
-people are listed in [`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS).
+`@username` mentions) or at the end. Approved people are listed in
+[`.github/APPROVED_CONTRIBUTORS`](.github/APPROVED_CONTRIBUTORS).
+
+A maintainer may add the `ai-review` label to a PR to request an automated
+review from Greptile. It runs only on PRs with that label, and its comments are
+advisory: a maintainer still reviews and merges every PR.
 
 ## Quality bar for issues
 
@@ -45,9 +53,11 @@ Use one of the issue templates, and keep it short, concrete and worth reading.
 
 ## Before opening a PR
 
-Don't open a PR until a maintainer has approved you with `lgtm`. Open an
+For anything bigger than a small fix, open an
 [idea or contribution proposal](https://github.com/saphid/frame-control/issues/new?template=idea.yml)
-first.
+first, so we can agree on the approach before you write it. PRs are never merged
+without a maintainer's review, and one that doesn't fit the app may be closed
+with a short reason.
 
 Then check your change:
 
@@ -66,9 +76,4 @@ To add a local feature without changing the core app, see the
 If you ignore this document twice, or spam the tracker with agent-generated
 issues, your GitHub account will be blocked from the repo.
 
-## Why auto-close?
-
-This is a hobby project with one maintainer. Auto-closing is a buffer against
-burnout and tracker spam: issues get reviewed on the maintainer's schedule, and
-the good ones are reopened. Short, concrete, reproducible reports and thoughtful
-contributions are welcome.
+Short, concrete, reproducible reports and thoughtful contributions are welcome.

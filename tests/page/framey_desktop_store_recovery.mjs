@@ -6,9 +6,13 @@ import vm from 'node:vm';
 
 const html=readFileSync(new URL('../../ui/index.html',import.meta.url),'utf8');
 const start=html.indexOf('function deckyCompatibilityText(');
-const store=html.slice(start,html.indexOf("$('deckyRefresh').onclick",start));
+const storeEnd=html.indexOf("$('deckyRefresh').onclick",start);
+assert.ok(start>0&&storeEnd>start,'decky store slice missing');
+const store=html.slice(start,storeEnd);
 const jobStart=html.indexOf('async function runJob(');
-const runJob=html.slice(jobStart,html.indexOf('// The install queue as the server has it:',jobStart));
+const jobEnd=html.indexOf('async function runTransferJob(',jobStart);
+assert.ok(jobStart>0&&jobEnd>jobStart,'runJob slice missing');
+const runJob=html.slice(jobStart,jobEnd);
 const status={managed:true,running:true,arch:'aarch64',variant:'vr',cef:true,
   plugins:[{storeId:2,name:'Private fixture',version:'1',sha256:'a'.repeat(64)}],upstreamPlugins:[]};
 const plugin={id:2,name:'Private fixture',version:'2',sha256:'b'.repeat(64),installedSha256:'a'.repeat(64)};

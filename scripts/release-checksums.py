@@ -23,20 +23,31 @@ INSTALLERS = (
 )
 
 
-def find_release(lines, tag):
+def find_release(lines, tag, draft_id=None):
     releases = [json.loads(line) for line in lines if line.strip()]
     if any(not isinstance(r, dict) for r in releases):
         raise ValueError("release JSON-lines input must contain JSON objects")
     hits = [r for r in releases if r.get("tag_name") == tag]
-    if not hits:
-        title = re.compile(r"Frame Control " + re.escape(tag.removeprefix("v")) + r"(: .*)?")
-        hits = [r for r in releases if r.get("draft") is True
-                and isinstance(r.get("tag_name"), str)
-                and r["tag_name"].startswith("untagged-")
-                and isinstance(r.get("name"), str)
-                and title.fullmatch(r["name"])]
+    if not hits or draft_id:
+        title = re.compile(r"Frame Control " + re.escape(tag.removeprefix("v")) + r"(: .*)?", re.S)
+        hits += [r for r in releases if r.get("draft") is True
+                 and isinstance(r.get("tag_name"), str)
+                 and r["tag_name"].startswith("untagged-")
+                 and isinstance(r.get("name"), str)
+                 and title.fullmatch(r["name"])]
+    if not hits and draft_id == "optional":
+        return None
     if len(hits) != 1:
-        raise ValueError(f"expected one release for {tag}; found {len(hits)}")
+        count = f"{len(hits)} releases" if hits else "no release"
+        raise ValueError(f"expected one release for {tag}; found {count}")
+    if draft_id:
+        release = hits[0]
+        if release.get("draft") is False:
+            raise ValueError(f"{tag} is already published; leave its live update manifest intact")
+        if (release.get("body") or "").lstrip().startswith("> **WITHDRAWN"):
+            raise ValueError(f"{tag} is marked WITHDRAWN")
+        if release.get("draft") is not True or type(release.get("id")) is not int or release["id"] <= 0:
+            raise ValueError(f"not a writable draft for {tag}")
     return hits[0]
 
 
@@ -64,9 +75,15 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--tag", help="find exact release in JSON-lines input")
     parser.add_argument("--id", action="store_true", help="print the selected release id")
+    parser.add_argument("--draft-id", choices=("optional", "required"), help="require a unique writable draft")
     args = parser.parse_args()
-    data = sys.stdin.read()
-    release = find_release(data.splitlines(), args.tag) if args.tag else json.loads(data)
+    data = sys.stdin.buffer.read().decode("utf-8")
+    if args.draft_id:
+        release = find_release(data.split("\n"), args.tag, args.draft_id)
+        if release:
+            sys.stdout.buffer.write(str(release["id"]).encode("ascii"))
+        return
+    release = find_release(data.split("\n"), args.tag) if args.tag else json.loads(data)
     if args.id:
         print(int(release["id"]))
     else:

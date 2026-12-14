@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A stand-in for OpenSSH's ssh, for tests/test_link.py: prints what `ssh -v` prints at
 each step of a connection, and plays a ControlMaster. What each HostName does comes
-from $FAKESSH_HOSTS (JSON: host -> "ok", "wrong" (a different host key), "denied" or
-"slow" (hangs after connecting);
+from $FAKESSH_HOSTS (JSON: host -> "ok", "wrong" (a different host key), "denied",
+"slow" (hangs after connecting) or "headset" (runs the command; see below);
 every call is appended to $FAKESSH_LOG as a JSON line. POSIX only.
 
 With $FAKESSH_PINS set, host keys are checked as OpenSSH does against UserKnownHostsFile under
@@ -81,6 +81,35 @@ what = hosts.get(host)
 if what is None:
     say(f"ssh: Could not resolve hostname {host}: nodename nor servname provided, or not known")
     sys.exit(255)
+if what == "headset":
+    # A scripted headset for tests/test_release_qualifier.py. The remote command runs in
+    # /bin/sh with ~/ and the shared smoke lock /tmp/frame-test.lock moved into
+    # $FAKESSH_DIR/headset/. The smoke's SteamVR and battery preflight (python3 - with
+    # vrcmd on stdin) answers with $FAKESSH_DIR/headset/preflight.json instead.
+    # $FAKESSH_LOCK_REPLY_DELAY holds the reply to the lock's mkdir, as a slow network does;
+    # $FAKESSH_RELEASE_CONNECT_DELAY and $FAKESSH_LOCK_CONNECT_DELAY hold the release or the
+    # mkdir before it reaches the headset.
+    root = os.path.join(os.environ["FAKESSH_DIR"], "headset")
+    line = " ".join(command)
+    if line.strip() == "python3 -":
+        script = sys.stdin.read()
+        if "vrcmd" not in script:
+            say("fakessh headset: only the smoke preflight script is supported")
+            sys.exit(1)
+        sys.stdout.write(open(os.path.join(root, "preflight.json")).read())
+        sys.exit(0)
+    taking_lock = line.startswith("mkdir /tmp/frame-test.lock")
+    if taking_lock and os.environ.get("FAKESSH_LOCK_CONNECT_DELAY"):
+        time.sleep(float(os.environ["FAKESSH_LOCK_CONNECT_DELAY"]))   # still connecting
+    if line.startswith('test "$(cat /tmp/frame-test.lock/owner)"') and os.environ.get("FAKESSH_RELEASE_CONNECT_DELAY"):
+        time.sleep(float(os.environ["FAKESSH_RELEASE_CONNECT_DELAY"]))   # a slow connect
+    line = line.replace("/tmp/frame-test.lock", os.path.join(root, "frame-test.lock"))
+    line = line.replace("~/", os.path.join(root, "home") + "/")
+    code = subprocess.run(["/bin/sh", "-c", line]).returncode
+    if taking_lock and os.environ.get("FAKESSH_LOCK_REPLY_DELAY"):
+        # The lock exists on the headset; the reply is still on its way back.
+        time.sleep(float(os.environ["FAKESSH_LOCK_REPLY_DELAY"]))
+    sys.exit(code)
 say(f"debug1: Connecting to {host} [127.0.0.1] port {opts.get('port', 22)}.")
 say("debug1: Connection established.")
 if what == "slow":

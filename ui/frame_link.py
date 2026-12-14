@@ -33,6 +33,7 @@ import ipaddress
 import os
 import queue
 import re
+import secrets
 import shlex
 import socket
 import subprocess
@@ -480,6 +481,123 @@ def probe_raw(host, port, result):
             }.get(result["state"], f"ssh: connect to host {host} port {port}: Operation timed out")
 
 
+_SAFE_SSH_HOSTNAME_RE = re.compile(r"^[A-Za-z0-9:][A-Za-z0-9.:-]{0,252}(?:%%[A-Za-z0-9._-]{1,32})?$")
+_SAFE_KEY_ALIAS_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_BAD_PATH_CHARS = frozenset('%"\'`;|&$<>')
+_FORBIDDEN_KNOWN_HOSTS = {"none", "/dev/null", "nul", "nul:", "//./nul"}
+
+
+def safe_ssh_route(alias, host_opts):
+    """Filter and strictly validate active SSH route options for external helpers (e.g. OBS).
+
+    Drops ControlPath (helpers own their own SSH transport) and rejects any non-allowlisted
+    option or invalid value so arbitrary SSH directives can never be injected.
+    """
+    if not isinstance(alias, str) or not frame_devices.NAME_RE.fullmatch(alias):
+        raise ValueError(f"Invalid SSH alias: {alias!r}")
+    opts = list(host_opts or ())
+    if len(opts) % 2 != 0:
+        raise ValueError("Incomplete SSH route options")
+    ssh_options = []
+    route = {}
+    seen = set()
+    port = None
+    for i in range(0, len(opts), 2):
+        flag, raw = opts[i], opts[i + 1]
+        if not isinstance(flag, str) or not isinstance(raw, str):
+            raise ValueError("SSH route options must be strings")
+        if flag == "-p":
+            if "Port" in seen:
+                raise ValueError("Duplicate SSH route option: Port")
+            if not (raw.isascii() and raw.isdigit()) or not 1 <= int(raw) <= 65535:
+                raise ValueError(f"Invalid SSH Port: {raw!r}")
+            port = int(raw)
+            seen.add("Port")
+            continue
+        if flag != "-o" or "=" not in raw:
+            raise ValueError(f"Unsupported SSH route flag: {flag!r}")
+        key, _, val = raw.partition("=")
+        if not key or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in key):
+            raise ValueError(f"Invalid SSH route option name: {key!r}")
+        low = key.lower()
+        if low == "controlpath":
+            continue
+        if low == "hostname":
+            canonical = "HostName"
+            if canonical in seen:
+                raise ValueError("Duplicate SSH route option: HostName")
+            if val.lower().endswith(".invalid"):
+                raise ValueError("No headset address to use: add one on the Devices tab")
+            if not _SAFE_SSH_HOSTNAME_RE.fullmatch(val) or ".." in val:
+                raise ValueError(f"Invalid SSH HostName: {val!r}")
+            base, sep, _zone = val.partition("%%")
+            if sep and ":" not in base:
+                raise ValueError(f"Invalid SSH HostName zone: {val!r}")
+            if ":" in base:
+                ipaddress.ip_address(base)
+            ssh_options.extend(["-o", f"HostName={val}"])
+            route["hostName"] = val
+        elif low == "userknownhostsfile":
+            canonical = "UserKnownHostsFile"
+            if canonical in seen:
+                raise ValueError("Duplicate SSH route option: UserKnownHostsFile")
+            if (not 1 <= len(val) <= 512 or val.startswith("-")
+                    or any(c.isspace() or ord(c) < 32 or ord(c) == 127 or c in _BAD_PATH_CHARS for c in val)
+                    or ".." in re.split(r"[/\\]", val)):
+                raise ValueError(f"Invalid SSH UserKnownHostsFile: {val!r}")
+            norm = val.replace("\\", "/").lower()
+            if norm in _FORBIDDEN_KNOWN_HOSTS or norm.endswith("/dev/null"):
+                raise ValueError(f"Unsafe SSH UserKnownHostsFile: {val!r}")
+            ssh_options.extend(["-o", f"UserKnownHostsFile={val}"])
+            route["userKnownHostsFile"] = val
+        elif low == "hostkeyalias":
+            canonical = "HostKeyAlias"
+            if canonical in seen:
+                raise ValueError("Duplicate SSH route option: HostKeyAlias")
+            if not _SAFE_KEY_ALIAS_RE.fullmatch(val):
+                raise ValueError(f"Invalid SSH HostKeyAlias: {val!r}")
+            ssh_options.extend(["-o", f"HostKeyAlias={val}"])
+            route["hostKeyAlias"] = val
+        elif low == "user":
+            canonical = "User"
+            if canonical in seen:
+                raise ValueError("Duplicate SSH route option: User")
+            if not frame_devices.NAME_RE.fullmatch(val):
+                raise ValueError(f"Invalid SSH User: {val!r}")
+            ssh_options.extend(["-o", f"User={val}"])
+            route["user"] = val
+        elif low == "stricthostkeychecking":
+            canonical = "StrictHostKeyChecking"
+            if canonical in seen:
+                raise ValueError("Duplicate SSH route option: StrictHostKeyChecking")
+            if val not in ("yes", "accept-new"):
+                raise ValueError(f"Unsupported StrictHostKeyChecking value: {val!r}")
+            ssh_options.extend(["-o", f"StrictHostKeyChecking={val}"])
+            route["strictHostKeyChecking"] = val
+        elif low == "hashknownhosts":
+            canonical = "HashKnownHosts"
+            if canonical in seen:
+                raise ValueError("Duplicate SSH route option: HashKnownHosts")
+            if val not in ("no", "yes"):
+                raise ValueError(f"Unsupported HashKnownHosts value: {val!r}")
+            ssh_options.extend(["-o", f"HashKnownHosts={val}"])
+            route["hashKnownHosts"] = val
+        elif low == "port":
+            canonical = "Port"
+            if canonical in seen:
+                raise ValueError("Duplicate SSH route option: Port")
+            if not (val.isascii() and val.isdigit()) or not 1 <= int(val) <= 65535:
+                raise ValueError(f"Invalid SSH Port: {val!r}")
+            port = int(val)
+        else:
+            raise ValueError(f"Unsupported SSH route option: {key!r}")
+        seen.add(canonical)
+    if port is not None:
+        ssh_options.extend(["-p", str(port)])
+        route["port"] = port
+    return {"alias": alias, "sshOptions": ssh_options, "route": route}
+
+
 class Link:
     def __init__(self, registry, *, env_alias, mux_base, control, apply, explain):
         self.reg = registry
@@ -492,6 +610,7 @@ class Link:
         self.control = control          # ControlPath, or None where ssh can't share connections
         self._apply = apply             # apply(alias, host_opts): point every ssh command at the headset
         self.applied = (None, [])       # what it was last given
+        self.connected_route = None
         self.explain = explain          # ssh error text -> plain reason, or None
         self.cond = threading.Condition()
         self.version = 0
@@ -501,7 +620,7 @@ class Link:
         self.busy = False               # the loop is handling kicks
         self.state = {"phase": "idle", "reason": None, "device": None, "network": None, "stages": [],
                       "probes": [], "via": None, "error": None, "retry_at": None, "attempt": 0,
-                      "started": None, "finished": None, "tests": {}, "devices_rev": 0}
+                      "started": None, "finished": None, "tests": {}, "devices_rev": 0, "route_generation": 0}
         self.master = None              # the ssh ControlMaster process, if we started it
         self.opts = []                  # host options of the current connection
         self.alias = None
@@ -516,6 +635,8 @@ class Link:
         self.route_lock = threading.Lock()
         self.routed = None              # the device id every ssh command points at
         self.routed_device = None
+        self.setup_pairing = None
+        self.next_pairing = None
         self.last_failure = None        # {"stage", "category", "at"}: for report diagnostics, no free text
         self.attempt_device = None      # the headset the current attempt is for
         self.scans = {}                 # device id -> the host key it showed for "Trust a new key"
@@ -576,8 +697,9 @@ class Link:
     def start(self):
         # Route to the saved headset before the server takes requests: until the connector
         # has run, commands (an upload by scp, say) would otherwise go to the default alias.
-        device = self.active_device()
+        device = self._routing_device()
         with self.route_lock:
+            self.routed_device = device
             self.apply(device["alias"], self.first_route(device))
         self.thread = threading.Thread(target=self.run, name="frame-link", daemon=True)
         self.thread.start()
@@ -617,7 +739,7 @@ class Link:
             self.cond.wait_for(lambda: self.stopped or (not self.kicks and not self.busy and
                                                         self.state["phase"] != "connecting"), wait)
 
-    def use(self, device_id):
+    def use(self, device_id, pairing=None):
         """Switch to another headset: one from the registry, or back to FRAME_ALIAS."""
         if self.session_alias and device_id == self.bare(self.session_alias)["id"] \
                 and not self.reg.by_alias(self.session_alias):
@@ -625,21 +747,24 @@ class Link:
         else:
             self.reg.set_active(device_id)
             self.override = None
-        self.invalidate()
+        self.invalidate(pairing)
 
-    def invalidate(self):
+    def invalidate(self, pairing=None):
         """The headset in use, or how to log in to it, changed: from now on commands go to
         the one now selected (never the last one), any attempt still running is void,
         and ensure() waits for the connector to reach it."""
-        device = self.active_device()
+        device = self._routing_device()
         with self.route_lock:
             self.gen += 1
-            self.apply(device["alias"], self.first_route(device))
+            self.next_pairing = pairing
+            self.routed_device = device
+            self.apply(device["alias"], self.first_route(self.pairing_device(device, pairing)))
+            self.deferred = False
             self.routed = None  # the next attempt routes again
         with self.cond:
             # Say so at once: the page clears the old headset's panels when the device changes.
-            self.state.update(phase="connecting", device=self.public_device(device), via=None, error=None,
-                              retry_at=None, probes=[], stages=[])
+            self.state.update(phase="connecting", device=self.public_device(device), route_generation=self.gen,
+                              via=None, error=None, retry_at=None, probes=[], stages=[])
             self.kicks.append("switch")
             self.version += 1
             self.cond.notify_all()
@@ -657,6 +782,27 @@ class Link:
         host = via["host"] if via else (device["addresses"][0]["host"] if device.get("addresses") else None)
         return device["alias"], self.host_opts(device, host)
 
+    def ssh_route(self):
+        """(alias, options) for an external SSH helper (such as the OBS relay): the active
+        headset's currently routed address and pinned identity."""
+        with self.route_lock:
+            alias, opts = self.applied
+        if not alias:
+            device = self.active_device()
+            alias, opts = device["alias"], self.first_route(device)
+        return alias, list(opts)
+
+    def status_route(self, device_id, status_id):
+        """Freeze the command destination for one connected attempt, or reject an obsolete read."""
+        with self.route_lock, self.cond:
+            state = self.state
+            if (not status_id or self.stopped or self.kicks or state["phase"] != "connected"
+                    or state.get("status_id") != status_id or state["route_generation"] != self.gen
+                    or not state["via"] or state["device"]["id"] != device_id or self.applied != self.connected_route):
+                return None
+            alias, opts = self.applied
+            return alias, tuple(opts)
+
     def first_route(self, device):
         """Where commands go before any address has answered: the first one, with the
         headset's own pinned identity, so nothing reaches another device meanwhile."""
@@ -665,6 +811,40 @@ class Link:
     @staticmethod
     def route_key(device):
         return device["id"], device.get("user"), device.get("port"), tuple(device.get("frozen") or ())
+
+    def _routing_device(self):
+        device = self.active_device()
+        if not device.get("transient") or device.get("none") or "frozen" in device:
+            return device
+        host, port, user, proxied = ssh_g(device["alias"])
+        return dict(device, user=device.get("user") or user, port=port, frozen_host=host, proxied=proxied, frozen=[
+            "-o", f"HostName={frame_devices.ssh_host(host)}", "-o", f"Port={port}",
+            *(["-o", f"User={user}"] if user else [])])
+
+    @staticmethod
+    def pairing_matches(device, pairing):
+        return (all(device.get(key) == pairing[key] for key in ("id", "alias", "user", "port")) and
+                {row["host"] for row in device["addresses"]} == pairing["hosts"])
+
+    def pairing_device(self, device, pairing):
+        if not pairing:
+            return device
+        if not self.pairing_matches(device, pairing):
+            return self.NONE
+        return dict(device, addresses=[frame_devices.new_address(pairing["host"])])
+
+    def saved_pairing(self, body):
+        pairing = self.setup_pairing
+        if not pairing or pairing["token"] != body["pairing_id"] or pairing["id"] != body.get("id"):
+            return None
+        device = self.reg.by_alias(pairing["alias"])
+        if not device or not self.pairing_matches(device, pairing):
+            return None
+        blocks = frame_devices.parse_blocks(frame_devices.read_config(self.reg.config))
+        block = next((row for row in blocks if row["alias"] == pairing["alias"]), None)
+        if not block or any(block[key] != value for key, value in pairing["expected_block"].items()):
+            return None
+        return pairing
 
     def lost(self, message, gen=None):
         """A command couldn't reach the headset (Windows has no master to watch). `gen`:
@@ -843,6 +1023,10 @@ class Link:
 
     def watch_config(self):
         """Set Up Connection may have added a headset or found a new address: pick it up."""
+        with self.work_lock:
+            self._sync_config()
+
+    def _sync_config(self):
         try:
             mtime = frame_devices.ssh_config().stat().st_mtime
         except OSError:
@@ -859,11 +1043,8 @@ class Link:
                 after = self.active_device()
                 if (before.get("user"), before.get("port")) != (after.get("user"), after.get("port")):
                     self.deferred = True  # Set Up Connection changed the active headset's login
-        if self.deferred:
-            with self.work_lock:  # not while an install runs: it reads the route step by step
-                if not self.work():
-                    self.deferred = False
-                    self.invalidate()
+        if self.deferred and not self.work():
+            self.invalidate()
 
     def refresh_network(self):
         net = frame_network.current_network(self.last_fp)
@@ -875,34 +1056,32 @@ class Link:
     def connect(self, reasons):
         why = self.describe(reasons)
         self.last_attempt = now()
+        with self.cond:
+            self.state["status_id"] = None
         self.close_master()
         with self.work_lock, self.route_lock:
             gen = self.attempt_gen = self.gen
-            device = self.active_device()
-            if device.get("transient") and not device.get("none") and "frozen" not in device:
-                # A bare alias: pin down where ~/.ssh/config sends it now, so an edit to that
-                # file can't move the commands of an install that's running.
-                h, p, u, proxied = ssh_g(device["alias"])
-                device = dict(device, user=device.get("user") or u, port=p, frozen_host=h, proxied=proxied, frozen=[
-                    "-o", f"HostName={frame_devices.ssh_host(h)}", "-o", f"Port={p}",
-                    *(["-o", f"User={u}"] if u else [])])
-            if self.routed and self.routed_device and self.route_key(device) != self.routed and self.work():
+            device = self._routing_device()
+            if self.routed_device and self.work():
                 # While an install runs, nothing moves it: not Set Up Connection changing this
                 # headset in ~/.ssh/config, nor another Frame Control server adding, choosing
                 # or removing headsets in devices.json. (Switching here is refused meanwhile.)
                 # Reconnect as it started; the change applies once it's done (see watch_config).
+                if self.route_key(device) != self.route_key(self.routed_device):
+                    self.deferred = True
                 device = self.routed_device
-                self.deferred = True
+            self.routed_device = device
+            device = self.pairing_device(device, self.next_pairing)
+            self.next_pairing = None
             if self.route_key(device) != self.routed:
                 # Another headset, or a new user or port: nothing may go on using the old
                 # route, even if this attempt fails.
                 self.alias, self.opts = device["alias"], self.first_route(device)
                 self.apply(self.alias, self.opts)
                 self.routed = self.route_key(device)
-                self.routed_device = device
         with self.cond:
-            self.state.update(phase="connecting", reason=why, device=self.public_device(device), via=None,
-                              error=None, retry_at=None, attempt=self.state["attempt"] + 1, started=now(),
+            self.state.update(phase="connecting", reason=why, device=self.public_device(device), route_generation=gen,
+                              via=None, error=None, retry_at=None, attempt=self.state["attempt"] + 1, started=now(),
                               finished=None, probes=[],
                               stages=[{"id": i, "label": label, "state": "pending", "detail": "",
                                        "started": None, "ended": None} for i, label in STAGES])
@@ -918,21 +1097,15 @@ class Link:
     def finish(self, gen, ok, device):
         """Publish how an attempt ended (connected, or failed with a retry time)."""
         with self.cond:
-            if gen != self.gen:
+            stale = gen != self.gen
+            if stale:
                 # The headset changed meanwhile: this attempt's result is about the
                 # old one. Leave "connecting"; the queued switch starts the next.
                 self.state["phase"] = "connecting"
-                self.version += 1
-                self.cond.notify_all()
-                ok = None
-        if ok is None:
-            self.close_master()
-            return
-        with self.cond:
-            self.state["finished"] = now()
-            if ok:
+            elif ok:
                 self.fails = 0
-                self.state.update(phase="connected", retry_at=None, error=None)
+                self.connected_route = self.applied
+                self.state.update(phase="connected", retry_at=None, error=None, status_id=secrets.token_hex(16))
             else:
                 self.fails += 1
                 self.state.update(phase="failed", retry_at=None if device.get("none") or not (device.get("transient") or device["addresses"]) else
@@ -940,8 +1113,12 @@ class Link:
                 if not self.state["error"]:
                     self.state["error"] = {"stage": "find", "message": "Couldn't connect", "raw": ""}
                     self.note_failure("find", "Couldn't connect", "", self.state["probes"])
+            if not stale:
+                self.state["finished"] = now()
             self.version += 1
             self.cond.notify_all()
+        if stale:
+            self.close_master()
 
     @staticmethod
     def describe(reasons):
@@ -1157,12 +1334,18 @@ class Link:
         self.reg.record_identity(device["id"], [f for _, f in frame_devices.pinned_keys(device["id"])])
         # Set Up Connection may have changed the block while this attempt ran: take that
         # in (and reconnect) rather than writing this attempt's older settings over it.
-        self.watch_config()
+        with self.work_lock:
+            self._sync_config()
+            self._learn_config(device, host)
+        self.devices_changed()
+
+    def _learn_config(self, device, host):
         try:
             now_dev = self.reg.get(device["id"])
         except frame_devices.DeviceError:
             return
-        if self.route_key(now_dev) != self.route_key(device):
+        if (self.attempt_gen != self.gen or self.route_key(now_dev) != self.route_key(device)
+                or not device.get("config_host") or now_dev.get("config_host") != device["config_host"]):
             return
         # Terminal's `ssh ALIAS` and the helper scripts use ~/.ssh/config: point it here too,
         # unless the block changed since this attempt began (checked under the file lock).
@@ -1172,12 +1355,17 @@ class Link:
         try:
             if frame_devices.rewrite_block(device["alias"], hostname=host, user=device["user"],
                                            port=device["port"], expect=expect):
+                pairing = self.setup_pairing
+                if pairing and pairing["id"] == device["id"]:
+                    if expect == pairing["expected_block"] and self.pairing_matches(now_dev, pairing):
+                        pairing["expected_block"]["hostname"] = host
+                    else:
+                        self.setup_pairing = None
                 self.config_mtime = frame_devices.ssh_config().stat().st_mtime
                 self.reg.set_config_host(device["id"], host)
                 self.reg.sync_from_config()  # records the login it now holds
         except OSError:
             pass  # not fatal: the app itself doesn't need the file
-        self.devices_changed()
 
     # ---- SSH ----
     def check(self, opts, alias=None):
@@ -1735,7 +1923,7 @@ def devices_action(link, body, open_setup, busy=lambda: 0):
     did = body.get("id")
     active = link.active_device()
     is_active = did == active["id"]
-    moves = action == "use" or (action == "retry" and link.alive()) or (is_active and (
+    moves = action == "use" or (action == "retry" and ("pairing_id" in body or link.alive())) or (is_active and (
         # (a retry while connected would cut the install's connection)
         action in ("remove", "address-remove", "identity-trust")
         or (action == "update" and login_change(reg, did, body))
@@ -1743,10 +1931,15 @@ def devices_action(link, body, open_setup, busy=lambda: 0):
     if moves and busy():
         raise frame_devices.DeviceError(
             f"Wait for what's running on {active['name']} to finish (see the activity bar), then try again")
+    pairing = None
+    if action in ("use", "retry") and "pairing_id" in body:
+        pairing = link.saved_pairing(body)
+        if not pairing or (action == "retry" and not is_active):
+            return {"status": "superseded", "message": "The saved headset changed. Check its address before pairing again."}
     if action == "use":
         sa = link.session_alias
         d = link.bare(sa) if sa and did == link.bare(sa)["id"] and not reg.by_alias(sa) else reg.get(did)
-        link.use(did)
+        link.use(did, pairing=pairing)
         msg = f"Switched to {d['name']}"
     elif action == "update":
         before = reg.get(did)
@@ -1849,12 +2042,17 @@ def devices_action(link, body, open_setup, busy=lambda: 0):
         where = open_setup(alias, host)
         msg = f"Opened Set Up Connection for '{alias}' in {where}"
     elif action == "retry":
+        if pairing:
+            link.next_pairing = pairing
         link.kick("retry")
         msg = "Connecting…"
     else:
         raise frame_devices.DeviceError("unknown action")
     link.devices_changed()
-    return dict(devices_view(link), message=msg)
+    result = dict(devices_view(link), message=msg)
+    if action == "use":
+        result["route_generation"] = link.gen
+    return result
 
 
 def next_alias(link):

@@ -22,7 +22,7 @@ class DesktopStoreBrowser(unittest.TestCase):
         start = source.index('function deckyCompatibilityText(')
         store = source[start:source.index("$('deckyRefresh').onclick", start)]
         start = source.index('async function runJob(')
-        job = source[start:source.index('// The install queue as the server has it:', start)]
+        job = source[start:source.index('async function runTransferJob(', start)]
         page = (ROOT/'tests/page/framey_desktop_store_jobs.html').read_text()
         for token, script in [('__STORE__', store), ('__RUN_JOB__', job)]:
             self.assertEqual(page.count(token), 1)

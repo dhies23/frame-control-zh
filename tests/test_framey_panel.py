@@ -672,6 +672,72 @@ assert.throws(()=>eval(EXPRESSION),/library is unavailable/);
                 with self.assertRaises(framey_panel.PanelError):
                     framey_panel._current_plugin(lambda *a, **k: '{}', 14, RECEIPT)
 
+    def test_cold_panel_import_and_remote_probes_defer_heavy_stdlib_modules(self):
+        ui_dir = Path(__file__).resolve().parents[1]/'ui'
+        result = subprocess.run([sys.executable, '-B', '-c',
+            'import json, sys; import framey_panel; '
+            'deferred = ("urllib.request", "http.client", "ssl", "gzip", "zipfile"); '
+            'before = {name: (name in sys.modules) for name in deferred}; '
+            'has_lazy = callable(framey_panel.frame_decky.urllib.request.urlopen) and '
+            'callable(framey_panel.frame_decky_store.urllib.request.urlopen); '
+            'print(json.dumps({"before": before, "hasLazy": has_lazy}))'],
+            cwd=ui_dir, capture_output=True, text=True, check=True, timeout=20)
+        data = json.loads(result.stdout)
+        self.assertEqual(data['before'], {k: False for k in data['before']})
+        self.assertTrue(data['hasLazy'])
+        # Remote plugin inventory and method/event scripts should not pay pathlib/urllib.parse import cost.
+        for label, script in (
+            ('PLUGINS_PROBE', framey_panel.frame_decky.PLUGINS_PROBE),
+            ('PANEL_STATUS_PROBE', framey_panel.frame_decky.PANEL_STATUS_PROBE),
+            ('METHOD_SCRIPT', framey_panel.METHOD_SCRIPT),
+            ('STEAM_READ_SCRIPT', framey_panel.STEAM_READ_SCRIPT),
+            ('EVENT_SCRIPT', framey_panel.EVENT_SCRIPT),
+        ):
+            with self.subTest(script=label):
+                self.assertNotIn('import pathlib', script)
+                self.assertNotIn('json, pathlib', script)
+        self.assertNotIn("sys.modules.get('pathlib')", framey_panel.frame_decky.PANEL_STATUS_PROBE)
+
+    def test_lazy_module_imports_respect_module_level_patches(self):
+        import types
+        calls = []
+
+        def fake_urlopen(req, timeout=None):
+            calls.append((req.full_url, timeout))
+            raise OSError('patched urllib')
+
+        fake_urllib = types.SimpleNamespace(
+            request=types.SimpleNamespace(
+                Request=lambda url, headers=None: types.SimpleNamespace(full_url=url, headers=headers),
+                urlopen=fake_urlopen,
+            ))
+        with patch.object(framey_panel.frame_decky, 'urllib', fake_urllib):
+            with self.assertRaisesRegex(OSError, 'patched urllib'):
+                framey_panel.frame_decky.release_binary()
+        with patch.object(framey_panel.frame_decky_store, 'urllib', fake_urllib):
+            with self.assertRaisesRegex(OSError, 'patched urllib'):
+                framey_panel.frame_decky_store.catalog()
+        self.assertEqual(calls, [
+            (framey_panel.frame_decky.API, 20),
+            (framey_panel.frame_decky_store.STORE_URL, 15),
+        ])
+
+    def test_framey_host_base64_decoder_matches_buffer_without_per_char_closure(self):
+        host_source = (Path(__file__).resolve().parents[1]/'ui/framey-host.js').read_text(encoding='utf-8')
+        self.assertNotIn('Uint8Array.from(atob(', host_source)
+        self.assertIn('function decodeBase64Bytes(', host_source)
+        match = re.search(r'function decodeBase64Bytes\(encoded\) \{[\s\S]*?\n  \}', host_source)
+        self.assertIsNotNone(match)
+        script = (
+            match.group(0) + '\n'
+            'const sample = Buffer.from([0, 1, 127, 128, 255, ...Buffer.from("export default () => ({});\\n", "utf8")]);\n'
+            'const decoded = decodeBase64Bytes(sample.toString("base64"));\n'
+            'if (decoded.length !== sample.length) throw Error("length mismatch");\n'
+            'for (let i = 0; i < sample.length; i++) if (decoded[i] !== sample[i]) throw Error("byte " + i);\n'
+        )
+        result = subprocess.run(['node', '-e', script], capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 if __name__ == '__main__':
     unittest.main()

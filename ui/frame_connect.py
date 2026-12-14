@@ -2,9 +2,9 @@
 alias to ~/.ssh/config and get a key onto the headset. It first asks Valve's
 SteamOS devkit service (port 32000) to pair, which needs only a tap on the
 headset; if that service isn't there or says no, it copies the key over SSH,
-asking for the Developer Mode password once. The Linux and Windows twin of
-scripts/connect.sh (which the Mac app uses); same config block, so either can
-re-run over the other. Idempotent.
+asking for the Developer Mode password once. Cross-platform setup used on
+macOS, Linux, and Windows (same config block as scripts/connect.sh, so either
+can re-run over the other). Idempotent.
 
 Usage: python3 ui/frame_connect.py [--alias NAME] [HOST_OR_IP[:PORT]]
 Env:   FRAME_USER (default steamos), FRAME_ALIAS (default frame; --alias wins, for
@@ -12,6 +12,7 @@ Env:   FRAME_USER (default steamos), FRAME_ALIAS (default frame; --alias wins, f
 """
 import base64
 import http.client
+import io
 import json
 import os
 import platform
@@ -73,8 +74,19 @@ DEVKIT_SERVICE = "_steamos-devkit._tcp"
 MAGIC_PHRASE = "900b919520e4cf601998a71eec318fec"  # fixed token Valve's client appends
 REGISTER_TIMEOUT = 60
 PAIRING_MODE_WAIT = 120  # seconds to keep asking while the user opens "Pair new host"
-# A LAN host: never go through an HTTP(S)_PROXY from the environment.
-_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+DEVKIT_MAX_BYTES = 65536
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if fp is not None:
+            fp.close()
+        body = io.BytesIO(f"unexpected redirect (HTTP {code})".encode("ascii"))
+        raise urllib.error.HTTPError(req.full_url, code, f"unexpected redirect ({msg})", headers, body)
+
+
+# A LAN host: never go through an HTTP(S)_PROXY from the environment, and never follow redirects.
+_opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
 
 
 def key_comment(node):
@@ -123,10 +135,17 @@ def why(e):
     return str(getattr(e, "reason", None) or e)
 
 
+def _read_bounded(resp, limit=DEVKIT_MAX_BYTES):
+    data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise ValueError(f"devkit response exceeded {limit} bytes")
+    return data
+
+
 def fetch_login(host, port=DEVKIT_PORT, timeout=5):
     """GET /properties.json. Raises OSError (HTTP errors included) or ValueError."""
     with _opener.open(devkit_url(host, port, "/properties.json"), timeout=timeout) as r:
-        return parse_login(r.read())
+        return parse_login(_read_bounded(r))
 
 
 def register(host, body, port=DEVKIT_PORT, timeout=REGISTER_TIMEOUT):
@@ -135,11 +154,11 @@ def register(host, body, port=DEVKIT_PORT, timeout=REGISTER_TIMEOUT):
                                  headers={"Content-Type": "text/plain"}, method="POST")
     try:
         with _opener.open(req, timeout=timeout) as r:
-            return True, r.read().decode("utf-8", "replace").strip()
+            return True, _read_bounded(r).decode("utf-8", "replace").strip()
     except urllib.error.HTTPError as e:
         with e:
-            return False, devkit_error(e.code, e.read())
-    except (OSError, http.client.HTTPException) as e:
+            return False, devkit_error(e.code, e.read(DEVKIT_MAX_BYTES))
+    except (OSError, http.client.HTTPException, ValueError) as e:
         return False, f"no answer ({why(e)})"
 
 
@@ -239,26 +258,41 @@ def parse_avahi(text):
 
 
 def discover_devkit():
-    if shutil.which("dns-sd"):
+    dns_sd = shutil.which("dns-sd") or ("/usr/bin/dns-sd" if frame_host.MAC and os.access("/usr/bin/dns-sd", os.X_OK) else None)
+    if dns_sd:
         hosts = []
-        for name in parse_dns_sd_browse(run_for(["dns-sd", "-B", DEVKIT_SERVICE, "local."], 3))[:4]:
-            host = parse_dns_sd_resolve(run_for(["dns-sd", "-L", name, DEVKIT_SERVICE, "local."], 2))
+        for name in parse_dns_sd_browse(run_for([dns_sd, "-B", DEVKIT_SERVICE, "local."], 3))[:4]:
+            host = parse_dns_sd_resolve(run_for([dns_sd, "-L", name, DEVKIT_SERVICE, "local."], 2))
             if host and host not in hosts:
                 hosts.append(host)
         return hosts
-    if shutil.which("avahi-browse"):
-        return parse_avahi(run_for(["avahi-browse", "-rpt", DEVKIT_SERVICE], 5))
+    avahi = shutil.which("avahi-browse")
+    if avahi:
+        return parse_avahi(run_for([avahi, "-rpt", DEVKIT_SERVICE], 5))
     return []
 
 
 HOST_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9.:%-]*")
 
 
+def is_devkit(host):
+    """Whether a SteamOS devkit service answers at host, as it does on a Frame in Developer Mode:
+    its properties.json names a login. Anything else on that port (or a reply that can't be read,
+    nested past Python's limit included) is not one."""
+    try:
+        with _opener.open(devkit_url(host, DEVKIT_PORT, "/properties.json"), timeout=5) as r:
+            props = json.loads(_read_bounded(r))
+    except (OSError, http.client.HTTPException, ValueError, RecursionError):
+        return False
+    return isinstance(props, dict) and isinstance(props.get("login"), str)
+
+
 def pick_host(arg):
     if arg and not HOST_RE.fullmatch(arg):
         say(f"  - {arg!r} isn't a host name or IP address")
         return None
-    candidates = [arg] if arg else list(dict.fromkeys([configured_host(), f"{FRAME_ALIAS}.local", FRAME_ALIAS]))
+    configured = None if arg else configured_host()
+    candidates = [arg] if arg else list(dict.fromkeys([configured, f"{FRAME_ALIAS}.local", FRAME_ALIAS]))
     for cand in candidates:
         if not cand:
             continue
@@ -268,6 +302,12 @@ def pick_host(arg):
             say(f"  - {cand}: {e}")
             continue
         if reachable(host, port):
+            # A guessed name can land on any SSH server: a network whose DNS answers every name
+            # (a wildcard record for a reverse proxy, say) sends "frame" there. Only the address
+            # typed or set up before is taken on SSH alone; a guess must be a SteamOS devkit.
+            if cand != arg and cand != configured and not is_devkit(host):
+                say(f"  - {cand}: answers SSH, but no SteamOS devkit service there: not a Frame")
+                continue
             return host, port
         say(f"  - {cand}: not resolvable, or ports {port} and {DEVKIT_PORT} closed")
     if arg:
@@ -330,7 +370,17 @@ class config_lock:
             raise
 
     def __exit__(self, *exc):
-        self.fh.close()  # closing releases the lock
+        try:
+            if os.name == "nt":
+                import msvcrt
+                self.fh.seek(0)
+                msvcrt.locking(self.fh.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                import fcntl
+                fcntl.lockf(self.fh, fcntl.LOCK_UN)
+        except OSError:
+            pass
+        self.fh.close()
         return False
 
 
@@ -483,9 +533,11 @@ def main(argv):
         say("Could not reach the Frame over SSH.")
         say("SteamOS 0.5.6 stopped publishing .local names; use the IP shown in Quick Settings.")
         say("Check: Developer Mode on and a user password set; same network; no client isolation.")
+        if frame_host.MAC:
+            say("On macOS, also check System Settings > Privacy & Security > Local Network.")
         try:
             typed = input("Type the Frame's IP address (Quick Settings shows it), or press Enter to quit: ").strip()
-        except EOFError:
+        except (EOFError, KeyboardInterrupt):
             typed = ""
         if not typed:
             return 1

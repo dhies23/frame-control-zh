@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stream Steam Frame Headset View to OBS · Frame Control</title>
+<meta name="description" content="Send SteamVR’s headset mirror and output audio from your Valve Steam Frame to OBS on Windows, macOS or Linux over local loopback MPEG-TS with Frame Control — no LAN port or OBS plugin required.">
+<meta name="theme-color" content="#0e141b">
+<link rel="icon" href="/favicon.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Headset view in OBS · Steam Frame Guide">
+<meta property="og:description" content="Stream SteamVR’s headset mirror and output audio from your Valve Steam Frame to OBS on Windows, macOS or Linux over local loopback MPEG-TS.">
+<meta property="og:image" content="https://framecontrol.fun/img/og.jpg">
+<link rel="canonical" href="https://framecontrol.fun/guides/obs-headset-source/">
+<meta property="og:url" content="https://framecontrol.fun/guides/obs-headset-source/">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="stylesheet" href="/css/site.css?v=20261209-discord1">
+<script src="/js/site.js?v=20261207-guides1" defer></script>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <nav aria-label="Sections">
+      <a href="/#features">Features</a>
+      <a href="/#setup">Setup</a>
+      <a href="/#download">Download</a>
+      <a href="/#faq">FAQ</a>
+      <a href="/guides/" aria-current="true">Guides</a>
+      <a href="/feedback/">Feedback</a>
+    </nav>
+    <div class="end">
+      <a class="btn small ghost" href="https://github.com/saphid/frame-control">
+        <svg viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
+        GitHub
+      </a>
+      <a class="btn small ghost discord" href="https://discord.gg/eq8VMhqGYw">
+        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M20.317 4.3698a19.7913 19.7913 0 00-4.8851-1.5152.0741.0741 0 00-.0785.0371c-.211.3753-.4447.8648-.6083 1.2495-1.8447-.2762-3.68-.2762-5.4868 0-.1636-.3933-.4058-.8742-.6177-1.2495a.077.077 0 00-.0785-.037 19.7363 19.7363 0 00-4.8852 1.515.0699.0699 0 00-.0321.0277C.5334 9.0458-.319 13.5799.0992 18.0578a.0824.0824 0 00.0312.0561c2.0528 1.5076 4.0413 2.4228 5.9929 3.0294a.0777.0777 0 00.0842-.0276c.4616-.6304.8731-1.2952 1.226-1.9942a.076.076 0 00-.0416-.1057c-.6528-.2476-1.2743-.5495-1.8722-.8923a.077.077 0 01-.0076-.1277c.1258-.0943.2517-.1923.3718-.2914a.0743.0743 0 01.0776-.0105c3.9278 1.7933 8.18 1.7933 12.0614 0a.0739.0739 0 01.0785.0095c.1202.099.246.1981.3728.2924a.077.077 0 01-.0066.1276 12.2986 12.2986 0 01-1.873.8914.0766.0766 0 00-.0407.1067c.3604.698.7719 1.3628 1.225 1.9932a.076.076 0 00.0842.0286c1.961-.6067 3.9495-1.5219 6.0023-3.0294a.077.077 0 00.0313-.0552c.5004-5.177-.8382-9.6739-3.5485-13.6604a.061.061 0 00-.0312-.0286zM8.02 15.3312c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9555-2.4189 2.157-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.9555 2.4189-2.1569 2.4189zm7.9748 0c-1.1825 0-2.1569-1.0857-2.1569-2.419 0-1.3332.9554-2.4189 2.1569-2.4189 1.2108 0 2.1757 1.0952 2.1568 2.419 0 1.3332-.946 2.4189-2.1568 2.4189Z"/></svg>
+        Discord
+      </a>
+      <a class="btn small coffee" data-kofi hidden href="#" target="_blank" rel="noopener">Support</a>
+    </div>
+  </div>
+</header>
+
+<main class="page">
+  <div class="wrap">
+    <nav class="crumb" aria-label="Breadcrumb">
+      <a href="/">Home</a>
+      <span aria-hidden="true">/</span>
+      <a href="/guides/">Guides</a>
+      <span aria-hidden="true">/</span>
+      <span aria-current="page">Headset view in OBS</span>
+    </nav>
+
+    <div class="guide-head">
+      <span class="kicker">Streaming &amp; Capture</span>
+      <h1>Headset view in OBS</h1>
+      <p class="guide-lede">Send SteamVR’s headset mirror and the Frame’s output audio to OBS on a Windows, macOS or Linux computer as a local loopback MPEG-TS stream — no open LAN port and no OBS plugin required.</p>
+      <div class="guide-meta">
+        <span>Windows, macOS &amp; Linux desktop app · Local UDP loopback · Linux+OBS 30 verified 2026-10-25</span>
+        <a href="https://github.com/saphid/frame-control/blob/main/docs/obs-headset-source.md">Source doc on GitHub</a>
+      </div>
+    </div>
+
+    <div class="guide-layout">
+      <article class="prose">
+        <section id="setup">
+          <h2>Quick setup in Frame Control and OBS</h2>
+          <p>Frame Control uses the same <code>/dev/video99</code> video source and default-output audio monitor as <strong>Capture &amp; Live → Record</strong>. Encoding runs on the Frame (which already has <code>ffmpeg</code>); your computer does not need FFmpeg installed. No port is opened to the LAN or internet.</p>
+          <ol>
+            <li><strong>Connect and start SteamVR.</strong> Connect Frame Control to the Frame and start SteamVR. OBS runs on your computer.</li>
+            <li><strong>Start the OBS source in Frame Control.</strong> In the desktop app, open <strong>Capture &amp; Live</strong> and click <strong>Start OBS source</strong>. Keep Frame Control open; clicking <strong>Stop OBS source</strong>, switching headsets, or quitting the app closes its SSH stream.</li>
+            <li><strong>Check the port (optional).</strong> Expand <strong>OBS setup</strong> in the app to copy the Input URL and format. You can change the port before clicking Start if another program uses <code>15099</code>; use the same port in OBS. (The sender cannot identify which program is listening.)</li>
+            <li><strong>Add a Media Source in OBS.</strong> Clear <strong>Local File</strong>, set <strong>Input</strong> to <code>udp://127.0.0.1:15099</code>, and set <strong>Input Format</strong> to <code>mpegts</code>. The source carries H.264 video and AAC audio; use OBS’s audio mixer for monitoring and recording levels.</li>
+          </ol>
+
+          <p><strong>Windows needs Frame Control 0.4.67 or later.</strong> Earlier Windows versions do not show <strong>Start OBS source</strong>, so nothing is sent and an OBS Media Source stays blank. Check your version in <strong>Privacy &amp; updates</strong> and update there.</p>
+
+          <h3 id="blank-source">If the OBS source is blank</h3>
+          <ol>
+            <li>Check the status next to <strong>Start OBS source</strong>. It must say <strong>Sending … to udp://127.0.0.1:15099</strong> (or your port). If it shows an error, fix that first; OBS cannot show anything until this says Sending.</li>
+            <li>Use a <strong>Media Source</strong>, not a Browser Source. A Browser Source would show the whole app, and the app’s local address changes each time it starts. In the Media Source, <strong>Local File</strong> must be cleared, <strong>Input</strong> must match the port in <strong>OBS setup</strong> exactly, and <strong>Input Format</strong> must be <code>mpegts</code>.</li>
+            <li>Start Frame Control’s source first. Then hide and show the Media Source, or open its properties and click OK, so that OBS opens the stream again.</li>
+            <li>Look at Frame Control’s live view. If it is black too, the headset is idle or unworn; wake it and wear it.</li>
+            <li>If you use <strong>Window Capture</strong> of the Frame Control window instead, set <strong>Capture Method</strong> to <strong>Modern (WGC)</strong> (called <strong>Windows 10 (1903 and up)</strong> before OBS 33) and do not minimize the window. <strong>Legacy (BitBlt)</strong> can show a black window. Window Capture has no headset sound and shows the app around the view.</li>
+          </ol>
+
+          <p>To share the OBS view in a call, see the short <a href="https://github.com/saphid/frame-control/blob/main/docs/streaming-to-discord.md">Discord setup guide on GitHub</a>.</p>
+
+          <h3>Running from a source checkout (CLI options)</h3>
+          <p>The desktop app bundles Python. From a source checkout (Python 3.8+ and OpenSSH Client), you can run the helper directly and stop it with <code>Ctrl+C</code>:</p>
+          <pre><code>python3 scripts/obs-headset-source.py
+# Higher quality (higher Frame CPU use; default is 720p30):
+python3 scripts/obs-headset-source.py --height 1080 --fps 60
+# Alternate loopback port or video-only:
+python3 scripts/obs-headset-source.py --port 15100 --no-audio</code></pre>
+          <p>If the Frame’s PulseAudio monitor cannot be read, the helper exits with an error; use <code>--no-audio</code> only when a silent view is useful. To inspect the stream without OBS, run <code>ffprobe -v error -show_streams udp://127.0.0.1:15099</code> in a second terminal while the helper is running.</p>
+          <p><strong>Stall safeguards:</strong> If no first packet arrives within 20 seconds, or an active stream sends no packet for 10 seconds, the helper closes SSH and reports an error rather than hanging or leaving a frozen source running indefinitely.</p>
+
+          <div class="callout warn">
+            <span class="callout-title">Platform note: Windows &amp; macOS verification limits</span>
+            <p>The desktop app enables <strong>Start OBS source</strong> on Windows, macOS and Linux, binding to the headset’s active verified SSH route (including alternate LAN IPs and Tailscale) and using Windows’ OpenSSH Client (<code>ssh.exe</code>) on Windows. End-to-end OBS recording is verified on Linux + OBS 30; physical Windows PC and real-headset macOS OBS captures remain unverified.</p>
+          </div>
+        </section>
+
+        <section id="what-is-captured">
+          <h2>What is captured and verified evidence</h2>
+          <p>This stream is the composited, undistorted one-eye <strong>SteamVR mirror</strong>, not a raw passthrough camera feed. The mirror may be blank when the headset is idle or unworn. <strong>Room passthrough is verified</strong> in this mirror and the saved OBS/MP4 outputs on SteamOS 0.5.6 after a safe SteamVR wake; check the picture before sharing, as other games and modes may differ. The helper does not send a microphone and is designed for one local OBS receiver.</p>
+
+          <div class="callout ok">
+            <span class="callout-title">Verified on Linux + OBS 30 (2026-10-25)</span>
+            <p>The helper bundled in the Linux AppImage sent a real Frame stream to OBS 30’s Media Source and recorded 37.6 seconds of H.264 video and AAC audio (including a brief 440 Hz tone played to the Frame’s default output; the headset was in standby so video showed the standby mirror). Follow-up validation recorded more than three minutes and measured audio, sync, latency, passthrough and cleanup, while live listening quality remains unverified.</p>
+            <p>Evidence records: <a href="https://github.com/saphid/frame-control/blob/main/docs/evidence/obs-media-source-real-2026-10-25.md">initial OBS check</a> · <a href="https://github.com/saphid/frame-control/blob/main/docs/evidence/obs-followup-2026-10-25.md">Linux/Frame transport check</a> · <a href="https://github.com/saphid/frame-control/blob/main/docs/evidence/obs-validation-2026-10-25.md">full OBS validation</a>.</p>
+          </div>
+        </section>
+
+        <section id="steamos-pc-host">
+          <h2>SteamOS / Steam Machine PC host</h2>
+          <p>Use <strong>Desktop Mode</strong> on the SteamOS PC. Download the Linux x86_64 AppImage to your home folder, make it executable and launch it there — SteamOS has a read-only system root, so these steps do not use <code>apt</code> or modify <code>/usr</code>:</p>
+          <pre><code>chmod +x ~/Downloads/Frame-Control-linux-x86_64.AppImage
+~/Downloads/Frame-Control-linux-x86_64.AppImage</code></pre>
+          <p>If AppImage mounting reports a FUSE error, run <code>APPIMAGE_EXTRACT_AND_RUN=1 ~/Downloads/Frame-Control-linux-x86_64.AppImage</code> (requires enough writable temporary space).</p>
+          <p>Set up the Frame’s SSH connection in Frame Control, then click <strong>Start OBS source</strong> before adding or activating OBS’s Media Source. Install OBS as the <code>com.obsproject.Studio</code> Flatpak through Discover or your user Flatpak setup. Configure the Media Source with <strong>Local File</strong> unchecked, <strong>Input</strong> <code>udp://127.0.0.1:15099</code>, and <strong>Input Format</strong> <code>mpegts</code>. Make a short recording to verify picture and sound before going live, and click <strong>Stop OBS source</strong> when done.</p>
+          <p>The OBS Flatpak’s published manifest includes <code>--share=network</code>, which is needed for its local UDP receiver. Check installed permissions with <code>flatpak info --show-permissions com.obsproject.Studio</code> if OBS receives no packets.</p>
+
+          <div class="callout warn">
+            <span class="callout-title">Test limit: untested on a real SteamOS PC</span>
+            <p>The v0.4.27 AppImage was checked on an Ubuntu 24.04 x86_64 host under Xvfb, sending H.264 and AAC from a real Frame to a local UDP receiver. No SteamOS 3.9.5 PC, Steam Machine, Flatpak OBS runtime, read-only-root host or physical display was available, so the SteamOS host steps and Flatpak receiver remain <strong>untested on SteamOS</strong>. See the <a href="https://github.com/saphid/frame-control/blob/main/docs/evidence/obs-steamos-host-2026-10-25.md">test record</a>.</p>
+          </div>
+        </section>
+
+        <section id="game-audio-in-obs">
+          <h2>Known issue: game audio in OBS</h2>
+          <p>A Frame owner <a href="https://x.com/AzizahStellazio/status/2114147449468293171">reported</a> that OBS <strong>Game Capture / Application Audio Capture</strong> can lose game audio when the headset turns on; OBS support attributed this to Valve/SteamVR. Frame Control cannot change that game-audio routing.</p>
+          <p>If that happens, use Frame Control’s <strong>Start OBS source</strong> and OBS <strong>Media Source</strong> steps above to capture the headset view and its output audio. You can also try OBS <strong>Desktop Audio Capture</strong> for the computer’s output, checking its meter and a short test recording before streaming. Do not leave two active sources for the same audio unless you want duplicate sound.</p>
+          <p><strong>Verification note:</strong> The real Frame/OBS check proved that a synthetic tone from the Frame’s output reached the Media Source recording; real game audio while the headset is awake remains unverified.</p>
+        </section>
+
+        <section id="sync-and-recovery">
+          <h2>Check sync and recover a blank source</h2>
+          <p>Before streaming, make a short recording of a visible click, clap or other simultaneous visual and audio marker:</p>
+          <ul>
+            <li><strong>Adjusting Sync Offset:</strong> Open <strong>Advanced Audio Properties</strong> in OBS. If audio arrives early, <strong>hide/deactivate</strong> the Media Source first, add a positive <strong>Sync Offset (ms)</strong>, then <strong>show/reactivate</strong> it and record again. Changing the offset during playback did not take effect in the tested OBS 30 source; setting it before activation did (+480 ms reduced a 480 ms lead to 0 ms in the 2026-10-25 Linux software-rendering test — treat that as a measured setup result, not a universal offset).</li>
+            <li><strong>Start order &amp; recovery:</strong> Start Frame Control’s source before adding or activating OBS’s Media Source. After Stop/Start or a connection drop, hide and show the Media Source (or reopen its properties and click OK) to reopen its UDP receiver.</li>
+            <li><strong>Port conflicts:</strong> Keep only one receiver on a port. If another app owns <code>15099</code>, stop the relay, choose another port in <strong>OBS setup</strong>, and match OBS’s Input URL. Sending UDP packets does not confirm OBS decoded them.</li>
+            <li><strong>Stalls and standby:</strong> A stalled stream ends with an error; wake or reconnect the Frame and press Start again (automatic reconnection is not implemented). Standby can send valid but blank frames without triggering a packet timeout, and a fully suspended Frame cannot be woken over an unavailable SSH connection.</li>
+          </ul>
+        </section>
+
+        <aside class="dl-cta wide" aria-label="Download Frame Control">
+          <div class="dl-cta-top">
+            <h2>Start capturing your Steam Frame in OBS</h2>
+            <span class="os-badge" data-os-badge hidden></span>
+          </div>
+          <p>Frame Control bundles the OBS source helper on Windows, macOS and Linux under Capture &amp; Live — no FFmpeg install or OBS plugin needed on your computer.</p>
+          <div class="dl-cta-actions">
+            <a class="btn primary" data-download-cta href="/#download">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+              <span data-label>Choose your computer’s download</span>
+            </a>
+            <div class="dl-platforms" aria-label="Downloads by platform">
+              <a href="/#download-windows" data-os-link="windows">Windows</a>
+              <a href="/#download-linux" data-os-link="linux">Linux</a>
+              <a href="/#download-mac" data-os-link="mac">macOS</a>
+              <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+            </div>
+          </div>
+          <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>Free, open-source · MIT licence</p>
+        </aside>
+
+        <section class="related-guides" aria-label="More Steam Frame guides">
+          <h2>More Steam Frame guides</h2>
+          <div class="related-list">
+            <a href="/guides/webxr-chromium/">
+              <strong>WebXR in Chromium</strong>
+              <span>Run immersive VR180/360 web players via SteamVR OpenXR</span>
+            </a>
+            <a href="/guides/vr-apks/">
+              <strong>VR APKs in Lepton</strong>
+              <span>Run OpenXR Android and Quest APKs with automatic patching</span>
+            </a>
+            <a href="/guides/tailscale/">
+              <strong>Tailscale on the Frame</strong>
+              <span>Userspace remote SSH and tailnet port exposure notes</span>
+            </a>
+          </div>
+        </section>
+      </article>
+
+      <aside class="guide-side">
+        <nav class="toc" aria-label="On this page">
+          <h2>On this page</h2>
+          <ul>
+            <li><a href="#setup">Quick setup in OBS</a></li>
+            <li><a href="#blank-source">Blank OBS source</a></li>
+            <li><a href="#what-is-captured">What is captured &amp; evidence</a></li>
+            <li><a href="#steamos-pc-host">SteamOS / Steam Machine host</a></li>
+            <li><a href="#game-audio-in-obs">Game audio known issue</a></li>
+            <li><a href="#sync-and-recovery">Sync &amp; blank source recovery</a></li>
+          </ul>
+        </nav>
+
+        <div class="dl-cta">
+          <div class="dl-cta-top">
+            <h2>Download Frame Control</h2>
+            <span class="os-badge" data-os-badge hidden></span>
+          </div>
+          <p>Bundled OBS headset mirror &amp; audio source on Windows, macOS and Linux, plus live view and screenshots.</p>
+          <a class="btn primary" data-download-cta href="/#download">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v12m0 0-5-5m5 5 5-5M4 20h16"/></svg>
+            <span data-label>Choose your computer’s download</span>
+          </a>
+          <div class="dl-platforms" aria-label="Downloads by platform">
+            <a href="/#download-windows" data-os-link="windows">Windows</a>
+            <a href="/#download-linux" data-os-link="linux">Linux</a>
+            <a href="/#download-mac" data-os-link="mac">macOS</a>
+            <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+          </div>
+          <p class="dl-meta"><span hidden>Latest: <span data-version></span> · </span>MIT licence</p>
+        </div>
+      </aside>
+    </div>
+  </div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a class="brand" href="/"><img src="/img/icon.png" alt="">Frame Control</a>
+    <div class="cols">
+      <a href="/guides/">Guides</a>
+      <a href="https://github.com/saphid/frame-control">GitHub</a>
+      <a href="https://discord.gg/eq8VMhqGYw">Discord</a>
+      <a href="https://github.com/saphid/frame-control/releases">Releases</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/docs/frame-control.md">Docs</a>
+      <a href="/feedback/">Feedback</a>
+      <a href="https://github.com/saphid/frame-control/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="/privacy/">Privacy</a>
+    </div>
+    <p class="legal">© <span data-year>2026</span> saphid · MIT licence. Unofficial and not affiliated with or endorsed by Valve. Steam, Steam Frame and SteamVR are trademarks of Valve Corporation.</p>
+  </div>
+</footer>
+</body>
+</html>

@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 const html = fs.readFileSync(path.join(__dirname, '../ui/index.html'), 'utf8');
-const code = html.split('// Local Steam helper: never start')[1].split('// ---- shared destinations')[0];
+const code = html.split('// Local Steam helper: never start')[1].split('// While a text field has focus')[0];
 
 function fixture() {
   const elements = new Map(), requests = [];

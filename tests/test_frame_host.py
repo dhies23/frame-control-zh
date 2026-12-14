@@ -195,3 +195,25 @@ class HostHelpers(unittest.TestCase):
                 with self.assertRaises(frame_host.HostError, msg=repr(bad)):
                     frame_host.open_rdp("frame", host=bad)
             check.assert_not_called()
+
+    def test_open_terminal_macos_automation_denial_gives_actionable_hint(self):
+        denied = subprocess.CompletedProcess(
+            ["osascript"], 1, "", "36:79: execution error: Not authorized to send Apple events to Terminal. (-1743)\n"
+        )
+        with mock.patch.multiple(frame_host, MAC=True, WINDOWS=False, LINUX=False), \
+             mock.patch.object(frame_host.subprocess, "run", return_value=denied):
+            with self.assertRaises(frame_host.HostError) as err:
+                frame_host.open_terminal(["python3", "ui/frame_connect.py", "--alias", "frame"])
+        msg = str(err.exception)
+        self.assertIn("-1743", msg)
+        self.assertIn("Privacy & Security -> Automation", msg)
+        self.assertIn("Terminal", msg)
+        self.assertIn("Local Network", msg)
+
+        empty_err = subprocess.CompletedProcess(["osascript"], 1, "", "")
+        with mock.patch.multiple(frame_host, MAC=True, WINDOWS=False, LINUX=False), \
+             mock.patch.object(frame_host.subprocess, "run", return_value=empty_err):
+            with self.assertRaises(frame_host.HostError) as err2:
+                frame_host.open_terminal(["python3", "ui/frame_connect.py"])
+        self.assertIn("Privacy & Security -> Automation", str(err2.exception))
+        self.assertIn("Local Network", str(err2.exception))

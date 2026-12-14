@@ -843,48 +843,56 @@ class Server(unittest.TestCase):
 @unittest.skipUnless(shutil.which("node"), "Node exercises the Settings renderer")
 class Settings(unittest.TestCase):
     def test_each_enabled_kind_shows_its_own_start_date(self):
-        page = (Path(__file__).resolve().parents[1] / "ui/index.html").read_text(encoding="utf-8")
-        script = page.split("const autoSync =", 1)[1].split("async function loadAutoSync", 1)[0]
-        harness = r'''
+        cap_ui_path = str(Path(__file__).resolve().parents[1] / "ui/capture-ui.js")
+        js = f"""
 const assert = require('node:assert/strict');
-const nodes = {};
-const $ = id => nodes[id] ||= {};
-const HOST = {mobile: false, computer: 'computer'};
-const esc = value => value;
-'''
-        checks = r'''
-const state = {screenshots:true,clips:true,since:1,sinceByKind:{shots:100000,clips:200000}};
-renderAutoSync(state);
-assert.ok($('syncStatus').textContent.includes(`Copying new screenshots since ${syncWhen(100000)}.`));
-assert.ok($('syncStatus').textContent.includes(`Copying new Steam clips since ${syncWhen(200000)}.`));
-renderAutoSync({...state,clips:false});
-assert.ok($('syncStatus').textContent.includes(`Copying new screenshots since ${syncWhen(100000)}.`));
+const CaptureUI = require({json.dumps(cap_ui_path)});
+const nodes = {{}};
+const $ = id => nodes[id] ||= {{}};
+const ui = CaptureUI.mount({{
+  $,
+  HOST: {{mobile: false, computer: 'computer'}},
+  esc: value => value,
+  bind: false,
+  startPolling: false,
+}});
+const state = {{screenshots:true,clips:true,since:1,sinceByKind:{{shots:100000,clips:200000}}}};
+ui.renderAutoSync(state);
+assert.ok($('syncStatus').textContent.includes(`Copying new screenshots since ${{CaptureUI.syncWhen(100000)}}.`));
+assert.ok($('syncStatus').textContent.includes(`Copying new Steam clips since ${{CaptureUI.syncWhen(200000)}}.`));
+ui.renderAutoSync({{...state,clips:false}});
+assert.ok($('syncStatus').textContent.includes(`Copying new screenshots since ${{CaptureUI.syncWhen(100000)}}.`));
 assert.ok(!$('syncStatus').textContent.includes('Steam clips since'));
-renderAutoSync({screenshots:false,clips:true,since:300000});
-assert.ok($('syncStatus').textContent.includes(`Copying new Steam clips since ${syncWhen(300000)}.`));
-'''
-        result = subprocess.run(["node", "-e", harness + "const autoSync =" + script + checks],
+ui.renderAutoSync({{screenshots:false,clips:true,since:300000}});
+assert.ok($('syncStatus').textContent.includes(`Copying new Steam clips since ${{CaptureUI.syncWhen(300000)}}.`));
+ui.destroy();
+"""
+        result = subprocess.run(["node", "-e", js],
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_resume_is_available_after_a_copy_error(self):
-        page = (Path(__file__).resolve().parents[1] / "ui/index.html").read_text(encoding="utf-8")
-        script = page.split("const autoSync =", 1)[1].split("async function loadAutoSync", 1)[0]
-        harness = r'''
+        cap_ui_path = str(Path(__file__).resolve().parents[1] / "ui/capture-ui.js")
+        js = f"""
 const assert = require('node:assert/strict');
-const nodes = {};
-const $ = id => nodes[id] ||= {};
-const HOST = {mobile: false};
-const esc = value => value;
-'''
-        checks = r'''
-for (const state of [{error: 'Could not copy clip'}, {paused: 'Disk full'}, {}]) {
-  renderAutoSync(state);
+const CaptureUI = require({json.dumps(cap_ui_path)});
+const nodes = {{}};
+const $ = id => nodes[id] ||= {{}};
+const ui = CaptureUI.mount({{
+  $,
+  HOST: {{mobile: false, computer: 'computer'}},
+  esc: value => value,
+  bind: false,
+  startPolling: false,
+}});
+for (const state of [{{error: 'Could not copy clip'}}, {{paused: 'Disk full'}}, {{}}]) {{
+  ui.renderAutoSync(state);
   assert.equal($('syncResume').hidden, !(state.error || state.paused));
   if (state.error) assert.match($('syncStatus').textContent, /Could not copy clip/);
-}
-'''
-        result = subprocess.run(["node", "-e", harness + "const autoSync =" + script + checks],
+}}
+ui.destroy();
+"""
+        result = subprocess.run(["node", "-e", js],
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 

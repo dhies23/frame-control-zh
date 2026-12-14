@@ -65,7 +65,7 @@ EXCLUDED = [
     'Tailscale and proxy settings (secrets.env)',
     'Games themselves, Proton and runtimes (reinstall them from Steam), shader caches, Steam '
     'Cloud folders under userdata/<account>/<appid>, screenshots (Tools → Capture & Live saves them)',
-    'Android apps themselves and their shared storage (/sdcard); only private app data is saved',
+    'Android apps themselves and their shared storage (/sdcard); private data is opt-in',
     'Symbolic links, and single files over 2 GiB',
 ]
 
@@ -93,13 +93,22 @@ def _under(rel, root):
     return rel == root or rel.startswith(root + '/')
 
 
-def _backup_stat(rel):
+def _unreadable(issues, rel):
+    if issues is not None:
+        issues.append({'path': rel, 'reason': 'Could not read this path. Check access and back up again'})
+
+
+def _backup_stat(rel, issues=None, *, optional=False):
     """lstat a backup path only if every component below trusted HOME is link-free.
 
     Rechecked at discovery and before reads; not atomic against concurrent renames.
     HOME itself may use the host's normal home/temp-directory aliases.
     """
     if not safe_rel(rel):
+        if issues is not None:
+            issues.append({'path': rel.rpartition('/')[0],
+                           'reason': 'Unsupported file or folder name (backslash or control character). '
+                                     'Keep a separate copy before resetting'})
         return None
     path = HOME
     try:
@@ -109,20 +118,22 @@ def _backup_stat(rel):
             if stat.S_ISLNK(st.st_mode):
                 return None
         return st
-    except OSError:
+    except OSError as error:
+        if not (optional and isinstance(error, FileNotFoundError)):
+            _unreadable(issues, path.relative_to(HOME).as_posix())
         return None
 
 
-def _backup_dir(rel):
-    st = _backup_stat(rel)
+def _backup_dir(rel, issues=None, *, optional=False):
+    st = _backup_stat(rel, issues, optional=optional)
     return st is not None and stat.S_ISDIR(st.st_mode)
 
 
-def _walk(rel_root, skip=()):
+def _walk(rel_root, skip=(), issues=None):
     """Regular files under HOME/rel_root, never following links: [(rel, size)], [skipped]."""
     files, skipped = [], []
     base = HOME / rel_root
-    st = _backup_stat(rel_root)
+    st = _backup_stat(rel_root, issues, optional=True)
     if st is None or is_secret(rel_root):
         return files, skipped
     if stat.S_ISREG(st.st_mode):
@@ -132,18 +143,24 @@ def _walk(rel_root, skip=()):
         return [(rel_root, st.st_size)], skipped
     if not stat.S_ISDIR(st.st_mode):
         return files, skipped
-    for top, dirs, names in os.walk(str(base)):
+
+    def unreadable(error):
+        rel = Path(error.filename).relative_to(HOME).as_posix() if error.filename else rel_root
+        _unreadable(issues, rel)
+
+    for top, dirs, names in os.walk(str(base), onerror=unreadable):
         rel_top = PurePosixPath(rel_root, *Path(top).relative_to(base).parts).as_posix()
-        if not _backup_dir(rel_top):
+        if not _backup_dir(rel_top, issues):
             dirs[:] = []
             continue
-        dirs[:] = sorted(d for d in dirs if _backup_dir(rel_top + '/' + d) and
-                         not any(_under(rel_top + '/' + d, s) for s in skip) and
-                         not is_secret(rel_top + '/' + d + '/x'))
+        dirs[:] = sorted(d for d in dirs if not any(_under(rel_top + '/' + d, s) for s in skip) and
+                         not is_secret(rel_top + '/' + d + '/x') and _backup_dir(rel_top + '/' + d, issues))
         for name in sorted(names):
             rel = rel_top + '/' + name
-            st = _backup_stat(rel)
-            if st is None or not stat.S_ISREG(st.st_mode) or is_secret(rel):
+            if is_secret(rel):
+                continue
+            st = _backup_stat(rel, issues)
+            if st is None or not stat.S_ISREG(st.st_mode):
                 continue
             if st.st_size > MAX_FILE:
                 skipped.append({'path': rel, 'reason': 'over 2 GiB'})
@@ -173,28 +190,29 @@ def _ascii_digits(value):
     return isinstance(value, str) and value.isascii() and value.isdigit()
 
 
-def accounts():
+def _numeric_children(rel, issues):
+    if not _backup_dir(rel, issues, optional=True):
+        return
+    try:
+        for child in (HOME / rel).iterdir():
+            if _ascii_digits(child.name):
+                yield child.name
+    except OSError:
+        _unreadable(issues, rel)
+
+
+def accounts(issues=None):
     rel = STEAM + '/userdata'
-    if not _backup_dir(rel):
-        return []
-    try:
-        return sorted(p.name for p in (HOME / rel).iterdir() if _ascii_digits(p.name) and
-                      p.name != '0' and _backup_dir(rel + '/' + p.name))
-    except OSError:
-        return []
+    return sorted(name for name in _numeric_children(rel, issues)
+                  if name != '0' and _backup_dir(rel + '/' + name, issues))
 
 
-def _prefixes():
-    if not _backup_dir(COMPAT):
-        return []
-    try:
-        return sorted((p.name for p in (HOME / COMPAT).iterdir()
-                       if _ascii_digits(p.name) and _backup_dir(COMPAT + '/' + p.name + '/' + PREFIX_USER)), key=int)
-    except OSError:
-        return []
+def _prefixes(issues):
+    return sorted((name for name in _numeric_children(COMPAT, issues)
+                   if _backup_dir(COMPAT + '/' + name + '/' + PREFIX_USER, issues, optional=True)), key=int)
 
 
-def part_roots(part):
+def part_roots(part, issues=None):
     """(roots to save, roots that a restore may write) for a part id, or None if unknown."""
     if not isinstance(part, str):
         return None
@@ -206,7 +224,7 @@ def part_roots(part):
         return LINUX_SAVES, LINUX_SAVES
     if part == 'settings:steam':
         save, restore = [], []
-        for acct in accounts():
+        for acct in accounts(issues):
             base = '%s/userdata/%s/' % (STEAM, acct)
             restore += [base + r for r in STEAM_RESTORE] + ['%s/%s/config' % (STEAM_CONTROLLER, acct)]
             save += [base + r for r in STEAM_REFERENCE]
@@ -229,8 +247,8 @@ def restore_roots(part, rel):
     return roots[1] if roots else ()
 
 
-def part_files(part):
-    roots = part_roots(part)
+def part_files(part, issues=None):
+    roots = part_roots(part, issues)
     if roots is None:
         raise ValueError('unknown backup part %r' % part)
     skip = ()
@@ -238,7 +256,7 @@ def part_files(part):
         skip = tuple('%s/%s/%s/%s' % (COMPAT, part[6:], PREFIX_USER, s) for s in SAVE_SKIP)
     files, skipped = [], []
     for root in roots[0]:
-        f, s = _walk(root, skip)
+        f, s = _walk(root, skip, issues)
         files += f
         skipped += s
     return files, skipped
@@ -259,19 +277,26 @@ def part_label(part):
 
 
 def plan():
-    parts = []
-    ids = ['saves:' + a for a in _prefixes()] + ['saves:linux', 'settings:steam', 'settings:system']
+    parts, issues = [], []
+    ids = ['saves:' + a for a in _prefixes(issues)] + ['saves:linux', 'settings:steam', 'settings:system']
+    unknown = [dict(issue, id='saves', label='Proton game saves') for issue in issues]
     for part in ids:
-        files, skipped = part_files(part)
-        if not files:
+        issues = []
+        files, skipped = part_files(part, issues)
+        if not files and not skipped and not issues:
             continue
-        parts.append({'id': part, 'kind': part.split(':')[0], 'label': part_label(part),
+        label = part_label(part)
+        unknown.extend(dict(issue, id=part, label=label) for issue in issues)
+        if not files and not skipped:
+            continue
+        parts.append({'id': part, 'kind': part.split(':')[0], 'label': label,
+                      'inventory': dict(files),
                       'files': len(files), 'bytes': sum(s for _, s in files), 'skipped': skipped,
                       'appid': part[6:] if _ascii_digits(part[6:]) else None,
                       'restorable': sum(1 for rel, _ in files
                                         if any(_under(rel, r) for r in restore_roots(part, rel)))})
     return {'build': os_release().get('BUILD_ID'), 'version': os_release().get('VERSION_ID'),
-            'parts': parts, 'excluded': EXCLUDED}
+            'parts': parts, 'unknown': unknown, 'excluded': EXCLUDED}
 
 
 def os_release():
@@ -297,15 +322,16 @@ def pack(part, output):
             if st is None or not stat.S_ISREG(st.st_mode) or is_secret(rel):
                 continue
             try:
-                with open(str(path), 'rb') as src:
-                    st = os.fstat(src.fileno())
-                    if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE:
-                        continue
-                    member = tarfile.TarInfo(rel)
-                    member.size, member.mtime, member.mode = st.st_size, int(st.st_mtime), st.st_mode & 0o755
-                    archive.addfile(member, src)
+                src = open(str(path), 'rb')
             except OSError:
-                continue  # gone since the walk (a game wrote it); the manifest lists what's in the archive
+                continue
+            with src:
+                st = os.fstat(src.fileno())
+                if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE:
+                    continue
+                member = tarfile.TarInfo(rel)
+                member.size, member.mtime, member.mode = st.st_size, int(st.st_mtime), st.st_mode & 0o755
+                archive.addfile(member, src)
 
 
 def target_status(part, rel):

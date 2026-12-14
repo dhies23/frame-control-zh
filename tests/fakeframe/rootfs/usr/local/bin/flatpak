@@ -12,6 +12,14 @@ words = [a for a in args if not a.startswith('-')]
 cmd = words[0] if words else ''
 if cmd == 'remote-add':
     pass
+elif cmd == 'remote-info':
+    app = words[-1]
+    arch = next((a.split('=', 1)[1] for a in args if a.startswith('--arch=')), 'aarch64')
+    if 'missing' in app:
+        sys.exit(f'error: Nothing matches {app} in remote flathub')
+    if 'x86only' in app and arch == 'aarch64':
+        sys.exit(f'error: Nothing matches {app} in remote flathub')
+    print(f'ID: {app}\nArch: {arch}')
 elif cmd == 'install':
     app = words[-1]
     if 'missing' in app:

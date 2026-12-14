@@ -13,6 +13,9 @@ function visit(navigator, hash = '') {
     classes: [], classList: { add(name) { cards[os].classes.push(name); } },
     tag: { hidden: true }, querySelector() { return this.tag; },
   }]));
+  const osLinks = Object.fromEntries(['mac', 'windows', 'linux'].map(os => [os, {
+    classes: [], classList: { add(name) { osLinks[os].classes.push(name); } },
+  }]));
   const details = { tagName: 'DETAILS', open: false };
   details.closest = () => details;
   const summary = { closest: () => details };
@@ -20,14 +23,17 @@ function visit(navigator, hash = '') {
   const context = {
     navigator, location: { hash }, window: { addEventListener: (name, fn) => { listeners[name] = fn; } },
     document: {
-      querySelectorAll: () => [],
+      querySelectorAll: selector => {
+        const match = selector.match(/^\[data-os-link="([^"]+)"\]$/);
+        return match && osLinks[match[1]] ? [osLinks[match[1]]] : [];
+      },
       getElementById: id => id === 'hero-download' ? hero : id === 'mac-opening' ? details : id === 'mac-first-launch' ? summary : null,
       querySelector: selector => cards[selector.match(/data-os="([^"]+)"/)[1]],
       addEventListener: (name, fn) => { listeners['document:' + name] = fn; },
     },
   };
   runInNewContext(script, context);
-  return { hero, cards, details, listeners, context };
+  return { hero, cards, osLinks, details, listeners, context };
 }
 
 for (const [name, navigator, expected] of [
@@ -42,10 +48,11 @@ for (const [name, navigator, expected] of [
   ['unknown', { userAgent: '' }, null],
 ]) {
   test(`${name} opens choices instead of guessing an installer architecture`, () => {
-    const { hero, cards } = visit(navigator);
+    const { hero, cards, osLinks } = visit(navigator);
     assert.equal(hero.href, expected ? `#download-${expected}` : '#download');
     assert.ok(html.includes(`id="${hero.href.slice(1)}"`));
     assert.deepEqual(Object.keys(cards).filter(os => !cards[os].tag.hidden), expected ? [expected] : []);
+    assert.deepEqual(Object.keys(osLinks).filter(os => osLinks[os].classes.includes('mine')), expected ? [expected] : []);
   });
 }
 
@@ -67,4 +74,35 @@ test('published FAQ fragments and repeated clicks reopen the containing answer',
   result.details.open = false;
   result.listeners['document:click']({ target: { closest: () => ({ getAttribute: () => '#mac-first-launch' }) } });
   assert.equal(result.details.open, true);
+});
+
+test('homepage download section highlights Windows, Linux and macOS in order with OS links', () => {
+  const winIdx = html.indexOf('id="download-windows"');
+  const linIdx = html.indexOf('id="download-linux"');
+  const macIdx = html.indexOf('id="download-mac"');
+  assert.ok(winIdx > 0 && linIdx > winIdx && macIdx > linIdx, 'expected Windows -> Linux -> macOS card order');
+  for (const os of ['windows', 'linux', 'mac']) {
+    assert.ok(html.includes(`href="#download-${os}" data-os-link="${os}"`), `missing hero OS link for ${os}`);
+  }
+});
+
+test('homepage feature showcase and simplified setup copy reflect shipped capabilities', () => {
+  assert.ok(!html.includes('About 4,500 F-Droid apps'), 'stale F-Droid-only copy should be removed');
+  assert.ok(!html.includes('Add a headset'), 'legacy manual macOS setup workaround should be removed from #setup');
+  for (const snippet of [
+    'OBS Headset Source',
+    'Windows, macOS and Linux',
+    'GitHub VR picks',
+    'SideQuest',
+    'Quest USB import',
+    'ARM64',
+    'SteamGridDB',
+    'Backup &amp; recovery',
+    'Return to Game Mode',
+    'Frame Control in VR',
+    'Android phones',
+    'TestFlight',
+  ]) {
+    assert.ok(html.includes(snippet), `homepage missing expected feature copy: ${snippet}`);
+  }
 });

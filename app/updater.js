@@ -16,6 +16,13 @@
 //             reopens the app. A copy unpacked from the .zip is updated by hand.
 //   Linux     the AppImage replaces itself; .deb installs are updated by hand.
 // When the app can't update itself it opens the release page instead.
+//
+// Rolling back installs an older published release the same way, after checking the
+// installer's digest in that release's update.json against its SHA256SUMS too. The
+// previous AppImage, and the Windows installers and macOS zips the updater downloaded, are kept in
+// a small cache so a rollback to them works at once and offline. A release can be
+// withdrawn (scripts/withdraw-release.py): its update.json then says so, and copies
+// running it offer the rollback (docs/releasing.md).
 const { execFile, spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -29,6 +36,7 @@ const REPO = "saphid/frame-control";  // renamed from saphid/steam-frame; GitHub
 const LATEST = `https://api.github.com/repos/${REPO}/releases/latest`;
 const MANIFEST = `https://github.com/${REPO}/releases/latest/download/update.json`;
 const RELEASES = `https://github.com/${REPO}/releases`;
+const API_RELEASES = `https://api.github.com/repos/${REPO}/releases`;
 
 // "0.3.1" or "v0.3.1" -> [0, 3, 1]; pre-release suffixes sort before the release.
 function parseVersion(v) {
@@ -100,25 +108,37 @@ function get(url, { headers = {}, timeout = 20000, redirects = 5 } = {}) {
       if (res.statusCode !== 200) { res.resume(); return reject(new Error(`HTTP ${res.statusCode} from ${new URL(url).host}`)); }
       resolve(res);
     });
-    req.on("timeout", () => req.destroy(new Error("超时")));
-    req.on("error", reject);
+    req.on("timeout", () => req.destroy(new Error("timed out")));
+    // GitHub couldn't be reached at all (not an HTTP error): only then may a rollback
+    // fall back to a kept installer (rollbackTarget).
+    req.on("error", (e) => { if (e && typeof e === "object") e.offline = true; reject(e); });
   });
 }
 
-async function getJson(url, headers) {
+async function getBody(url, headers) {
   const res = await get(url, { headers });
   const chunks = [];
   let bytes = 0;
-  for await (const chunk of res) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    bytes += buf.length;
-    if (bytes > MAX_JSON_BYTES) {
-      res.destroy();
-      throw new Error("更新元数据响应过大");
+  try {
+    for await (const chunk of res) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buf.length;
+      if (bytes > MAX_JSON_BYTES) {
+        res.destroy();
+        throw new Error("update metadata response too large");
+      }
+      chunks.push(buf);
     }
-    chunks.push(buf);
+  } catch (e) {
+    // The connection dropped or stalled after the headers: GitHub couldn't be reached either.
+    if (e && typeof e === "object" && e.message !== "update metadata response too large") e.offline = true;
+    throw e;
   }
-  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+async function getJson(url, headers) {
+  return JSON.parse(await getBody(url, headers));
 }
 
 // The release page the banner links to. update.json for 0.4.0 carried the draft's
@@ -150,10 +170,15 @@ function fromManifest(m) {
       digest: typeof a.digest === "string" ? a.digest : null,
     };
   });
+  // A withdrawn release (scripts/withdraw-release.py) is never offered, and copies running
+  // it offer a rollback, to rollback_to when that names an older version.
+  const withdrawn = m.withdrawn === true;
+  const rollbackTo = withdrawn && parseVersion(m.rollback_to) && isNewer(version, m.rollback_to)
+    ? String(m.rollback_to).trim().replace(/^v/i, "") : null;
   return { version, notes: String(m.notes || "").slice(0, 4000),
            page: releasePage(version),
            // Assets always come from this repository's release, whatever the manifest says.
-           assets };
+           assets, withdrawn, rollbackTo };
 }
 
 function fromApi(r) {
@@ -167,8 +192,12 @@ function fromApi(r) {
                    digest: typeof a.digest === "string" ? a.digest : null }));
   return { version, notes: String(r.body || "").slice(0, 4000),
            page: releasePage(version),
-           assets };
+           assets, withdrawn: WITHDRAWN_NOTE.test(String(r.body || "")), rollbackTo: null };
 }
+
+// The notice scripts/withdraw-release.py puts first in a withdrawn release's notes
+// (scripts/publish-release.sh refuses a draft that starts with it).
+const WITHDRAWN_NOTE = /^\s*> \*\*WITHDRAWN/;
 
 async function latestRelease() {
   try {
@@ -177,6 +206,195 @@ async function latestRelease() {
     if (!/HTTP 404/.test(e.message)) throw e;  // releases before update.json existed
   }
   return fromApi(await getJson(LATEST, { accept: "application/vnd.github+json" }));
+}
+
+// Whether the release this copy is running has been withdrawn: its own update.json,
+// read like the latest one (no REST API). null for a version that was never published.
+async function withdrawal(current) {
+  const v = parseVersion(current);
+  if (!v) return null;
+  let m;
+  try {
+    m = fromManifest(await getJson(`${RELEASES}/download/v${encodeURIComponent(String(current).replace(/^v/i, ""))}/update.json`));
+  } catch (e) {
+    if (/HTTP 404/.test(e.message)) return null;
+    throw e;
+  }
+  return m.withdrawn ? { version: m.version, rollbackTo: m.rollbackTo } : null;
+}
+
+// A published release by version, for a rollback: its update.json (or the REST API for
+// one without), plus its SHA256SUMS, which every installer's digest must match too.
+async function releaseFor(version) {
+  const parsed = parseVersion(version);
+  if (!parsed) throw new Error(`${version} 不是有效版本号`);
+  const v = String(version).trim().replace(/^v/i, "");
+  const base = `${RELEASES}/download/v${encodeURIComponent(v)}/`;
+  let release;
+  try {
+    release = fromManifest(await getJson(base + "update.json"));
+  } catch (e) {
+    if (!/HTTP 404/.test(e.message)) throw e;
+    release = fromApi(await getJson(`${API_RELEASES}/tags/v${encodeURIComponent(v)}`,
+                                    { accept: "application/vnd.github+json" }));
+  }
+  if (release.version !== v) throw new Error(`版本 ${v} 的发布信息显示是 ${release.version}`);
+  let sums;
+  try {
+    sums = parseSums(await getBody(base + "SHA256SUMS"));
+  } catch (e) {
+    if (/HTTP 404/.test(e.message)) throw new Error(`${v} 没有 SHA256SUMS，无法校验`);
+    throw e;
+  }
+  return { ...release, sums };
+}
+
+// "<64 hex>  <name>" lines, as scripts/release-checksums.py writes them.
+function parseSums(text) {
+  const sums = new Map();
+  for (const line of String(text).split(/\r?\n/)) {
+    const m = /^([0-9a-fA-F]{64}) [ *]?(\S.*)$/.exec(line.trim());
+    if (m) sums.set(m[2], m[1].toLowerCase());
+  }
+  if (!sums.size) throw new Error("SHA256SUMS 为空或格式错误");
+  return sums;
+}
+
+// A rollback's installer must have the same digest in update.json (or GitHub's
+// record) and in SHA256SUMS; download() then checks the bytes against it.
+function checkSums(release, asset) {
+  if (!release.sums) return;  // an offline rollback to a cached copy: checked against the cache
+  const want = release.sums.get(asset.name);
+  if (!want) throw new Error(`版本 ${release.version} 的 SHA256SUMS 中没有列出 ${asset.name}`);
+  if (String(asset.digest || "").toLowerCase() !== `sha256:${want}`) {
+    throw new Error(`${asset.name}的摘要与 SHA256SUMS 中记录的不一致，对应版本 ${release.version}；未做任何更改`);
+  }
+}
+
+// The newest published release older than `current` that isn't withdrawn or
+// skipped. One REST API request, only when the app doesn't know which version came before.
+async function previousPublished(current, skip = []) {
+  const list = await getJson(`${API_RELEASES}?per_page=50`, { accept: "application/vnd.github+json" });
+  if (!Array.isArray(list)) throw new Error("GitHub 的发布列表格式错误");
+  let best = null;
+  for (const r of list) {
+    if (!r || typeof r !== "object" || r.draft || r.prerelease) continue;
+    const v = String(r.tag_name || "").trim().replace(/^v/i, "");
+    if (!parseVersion(v) || !isNewer(current, v) || skip.includes(v)) continue;
+    if (WITHDRAWN_NOTE.test(String(r.body || ""))) continue;
+    if (!best || isNewer(v, best)) best = v;
+  }
+  return best;
+}
+
+// Which release to roll back to: a withdrawn release's rollback_to, then the version
+// this copy updated from, then the newest older published release. Returns the release
+// (with its SHA256SUMS), or a cached copy's stand-in when GitHub can't be reached.
+async function rollbackTarget({ current, rollbackTo = null, previous = null, skip = [], cached = () => null,
+                                fetchRelease = releaseFor, listPrevious = previousPublished }) {
+  const tried = new Set();
+  const candidates = [rollbackTo, previous].filter((v) => v && parseVersion(v) && isNewer(current, v));
+  // Only a withdrawn release is passed over. Any failure stops the rollback with its reason,
+  // rather than quietly installing another version: a kept copy stands in only when GitHub
+  // can't be reached, never when it answers and the release fails its checks.
+  const attempt = async (v) => {
+    if (tried.has(v) || skip.includes(v)) return null;
+    tried.add(v);
+    try {
+      const r = await fetchRelease(v);
+      return r.withdrawn ? null : r;
+    } catch (e) {
+      const c = e && e.offline ? cached(v) : null;
+      if (c) return c;
+      throw e;
+    }
+  };
+  for (const v of candidates) {
+    const r = await attempt(v);
+    if (r) return r;
+  }
+  // The release list may name a release whose update.json says it was withdrawn: skip it
+  // and ask for the next older one.
+  for (let i = 0; i < 5; i++) {
+    const v = await listPrevious(current, [...skip, ...tried]);
+    if (!v || tried.has(v)) break;
+    const r = await attempt(v);
+    if (r) return r;
+  }
+  throw new Error(`没有早于 ${current} 的已发布版本可回滚`);
+}
+
+// Kept installers for instant, offline rollbacks: <userData>/rollback, with an index of
+// each file's version and SHA-256. At most KEEP_CACHED files; the newest stay.
+const KEEP_CACHED = 2;
+function rollbackCache(dir) {
+  const indexFile = path.join(dir, "index.json");
+  const readIndex = () => {
+    try {
+      const list = JSON.parse(fs.readFileSync(indexFile, "utf8"));
+      return Array.isArray(list) ? list.filter((e) => e && parseVersion(e.version) && typeof e.name === "string"
+        && /^[0-9a-f]{64}$/.test(e.sha256) && typeof e.file === "string" && path.basename(e.file) === e.file) : [];
+    } catch { return []; }
+  };
+  const writeIndex = (list) => {
+    fs.writeFileSync(indexFile + ".tmp", JSON.stringify(list, null, 1));
+    fs.renameSync(indexFile + ".tmp", indexFile);
+  };
+  return {
+    dir,
+    // Copies a verified file in (a copy, not a link: the source may later change in place).
+    // Never throws: a failed copy only costs the offline rollback.
+    async keep(version, name, src, sha256) {
+      try {
+        fs.mkdirSync(dir, { recursive: true });
+        const file = `${version}-${name}`;
+        const dest = path.join(dir, file);
+        fs.rmSync(dest, { force: true });
+        fs.copyFileSync(src, dest);
+        let list = readIndex().filter((e) => !(e.version === version && e.name === name));
+        list.push({ version, name, file, sha256 });
+        list.sort((a, b) => (isNewer(a.version, b.version) ? -1 : isNewer(b.version, a.version) ? 1 : 0));
+        for (const old of list.slice(KEEP_CACHED)) fs.rmSync(path.join(dir, old.file), { force: true });
+        writeIndex(list.slice(0, KEEP_CACHED));
+        return true;
+      } catch { return false; }
+    },
+    // The cached file for this version and asset, if its bytes still match the index.
+    async find(version, name) {
+      const e = readIndex().find((x) => x.version === version && x.name === name);
+      if (!e) return null;
+      const file = path.join(dir, e.file);
+      try {
+        if ((await sha256File(file)) !== e.sha256) return null;
+      } catch { return null; }
+      return { ...e, path: file };
+    },
+    // A stand-in release for a cached file, when GitHub can't be reached.
+    entry(version, name) {
+      const e = readIndex().find((x) => x.version === version && x.name === name);
+      return e ? { version, notes: "", page: releasePage(version), withdrawn: false, rollbackTo: null, sums: null,
+                   assets: [{ name, url: null, size: 0, digest: `sha256:${e.sha256}` }] } : null;
+    },
+  };
+}
+
+async function sha256File(file) {
+  const hash = crypto.createHash("sha256");
+  await pipeline(fs.createReadStream(file), hash);
+  return hash.digest("hex");
+}
+
+// Puts the installer at dest: a cached copy whose digest matches, else a download.
+async function fetchAsset(asset, dest, onProgress, cache, version) {
+  const m = /^sha256:([0-9a-f]{64})$/i.exec(asset.digest || "");
+  const hit = cache && m && await cache.find(version, asset.name);
+  if (hit && hit.sha256 === m[1].toLowerCase()) {
+    fs.copyFileSync(hit.path, dest, fs.constants.COPYFILE_EXCL);
+    if ((await sha256File(dest)) === hit.sha256) { if (onProgress) onProgress(1, 1); return; }
+    fs.rmSync(dest, { force: true });
+  }
+  if (!asset.url) throw new Error(`${asset.name} for ${version} 未保存在本机，而且连不上 GitHub`);
+  await download(asset, dest, onProgress);
 }
 
 async function download(asset, dest, onProgress) {
@@ -238,14 +456,23 @@ rm -rf "$stage"
 open "$app"
 `;
 
-async function applyMac(release, bundle, onProgress) {
-  const asset = release.assets.find((a) => a.name === assetName("darwin", process.arch, "mac-zip"));
-  if (!asset) throw new Error(`发行版中没有 ${assetName("darwin", process.arch, "mac-zip")}`);
+// The installer this copy needs from a release; for a rollback, also checked against SHA256SUMS.
+function pickAsset(release, method, opts) {
+  const name = assetName(process.platform, process.arch, method);
+  const asset = release.assets.find((a) => a.name === name);
+  if (!asset) throw new Error(`发行版中没有 ${name}`);
+  if (opts.rollback) checkSums(release, asset);
+  return asset;
+}
+
+async function applyMac(release, bundle, onProgress, opts = {}) {
+  const asset = pickAsset(release, "mac-zip", opts);
   // Staged beside the app, so the final move stays on one volume.
   const stage = fs.mkdtempSync(path.join(path.dirname(bundle), ".frame-control-update-"));
   try {
     const zip = path.join(stage, asset.name);
-    await download(asset, zip, onProgress);
+    await fetchAsset(asset, zip, onProgress, opts.cache, release.version);
+    if (opts.cache && !opts.rollback) await opts.cache.keep(release.version, asset.name, zip, asset.digest.slice(7).toLowerCase());
     await run("/usr/bin/ditto", ["-x", "-k", zip, stage]);
     fs.rmSync(zip, { force: true });
     const name = fs.readdirSync(stage).find((n) => {
@@ -267,13 +494,14 @@ async function applyMac(release, bundle, onProgress) {
   }
 }
 
-async function applyNsis(release, onProgress) {
-  const asset = release.assets.find((a) => a.name === assetName("win32", process.arch, "nsis"));
-  if (!asset) throw new Error(`发行版中没有 ${assetName("win32", process.arch, "nsis")}`);
+async function applyNsis(release, onProgress, opts = {}) {
+  const asset = pickAsset(release, "nsis", opts);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "frame-control-update-"));
   try {
     const exe = path.join(dir, asset.name);
-    await download(asset, exe, onProgress);
+    await fetchAsset(asset, exe, onProgress, opts.cache, release.version);
+    // Kept so a later rollback to this version needs no download.
+    if (opts.cache && !opts.rollback) await opts.cache.keep(release.version, asset.name, exe, asset.digest.slice(7).toLowerCase());
     // /S: silent, into the existing install. --force-run: open the app afterwards.
     return () => spawn(exe, ["--updated", "/S", "--force-run"], { detached: true, stdio: "ignore" }).unref();
   } catch (e) {
@@ -282,15 +510,18 @@ async function applyNsis(release, onProgress) {
   }
 }
 
-async function applyAppImage(release, appImage, onProgress) {
-  const asset = release.assets.find((a) => a.name === assetName("linux", process.arch, "appimage"));
-  if (!asset) throw new Error(`发行版中没有 ${assetName("linux", process.arch, "appimage")}`);
+async function applyAppImage(release, appImage, onProgress, opts = {}) {
+  const asset = pickAsset(release, "appimage", opts);
   // A private folder beside the AppImage, so the final rename stays on one filesystem.
   const stage = fs.mkdtempSync(path.join(path.dirname(appImage), ".frame-control-update-"));
   try {
     const next = path.join(stage, asset.name);
-    await download(asset, next, onProgress);
+    await fetchAsset(asset, next, onProgress, opts.cache, release.version);
     fs.chmodSync(next, 0o755);
+    // The AppImage being replaced is kept, so rolling back to it is instant and offline.
+    if (opts.cache && !opts.rollback && opts.current) {
+      await opts.cache.keep(opts.current, asset.name, appImage, await sha256File(appImage));
+    }
     fs.renameSync(next, appImage);  // the running copy keeps its open file
   } finally {
     try { fs.rmSync(stage, { recursive: true, force: true }); } catch {}
@@ -304,13 +535,19 @@ async function applyAppImage(release, appImage, onProgress) {
                                  "sh", String(process.pid), appImage], { detached: true, stdio: "ignore", env }).unref();
 }
 
-// Downloads and prepares the update; returns a function that starts the swap,
-// to be called just before the app quits.
-async function prepare(release, how, onProgress, current) {
-  if (!isNewer(release.version, current)) throw new Error(`${release.version} 不新于 ${current}`);
-  if (how.method === "mac-zip") return applyMac(release, how.bundle, onProgress);
-  if (how.method === "nsis") return applyNsis(release, onProgress);
-  if (how.method === "appimage") return applyAppImage(release, how.appImage, onProgress);
+// Downloads and prepares the update, or with { rollback: true } the older release;
+// returns a function that starts the swap, to be called just before the app quits.
+// opts.cache (rollbackCache) keeps installers for later rollbacks and supplies them.
+async function prepare(release, how, onProgress, current, opts = {}) {
+  if (opts.rollback) {
+    if (!isNewer(current, release.version)) throw new Error(`${release.version} 不早于 ${current}`);
+  } else if (!isNewer(release.version, current)) {
+    throw new Error(`${release.version} 不新于 ${current}`);
+  }
+  const o = { ...opts, current };
+  if (how.method === "mac-zip") return applyMac(release, how.bundle, onProgress, o);
+  if (how.method === "nsis") return applyNsis(release, onProgress, o);
+  if (how.method === "appimage") return applyAppImage(release, how.appImage, onProgress, o);
   throw new Error(how.why || "此副本无法自行更新");
 }
 
@@ -319,5 +556,5 @@ function writable(dir) {
 }
 
 module.exports = { REPO, RELEASES, parseVersion, isNewer, assetName, updateMethod, macBundle, latestRelease,
-                   fromManifest, fromApi,
-                   download, prepare, writable };
+                   fromManifest, fromApi, withdrawal, releaseFor, parseSums, checkSums, previousPublished, rollbackTarget,
+                   rollbackCache, releasePage, download, prepare, writable };

@@ -315,6 +315,23 @@ def uptime():
     return value if math.isfinite(value) and value >= 0 else None
 
 
+def comfort_active():
+    """Cheap read-only check of whether a comfort session is active on this boot."""
+    raw = read(os.path.join(HOME, ".local/state/frame-control/comfort/session.json"))
+    if not raw:
+        return False
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(data, dict) or data.get("active") is not True:
+        return False
+    boot_id = read("/proc/sys/kernel/random/boot_id")
+    if boot_id and data.get("boot") != boot_id:
+        return False
+    return True
+
+
 def performance():
     out = {'compositorFps': None, 'frameMs': None, 'appFps': None,
            'gpuMs': None, 'compositorCpuMs': None, 'cpuPercent': None,
@@ -360,6 +377,7 @@ def status():
         },
         "games": games(),
         "flatpaks": flatpaks(),
+        "comfortActive": comfort_active(),
     }
 
 

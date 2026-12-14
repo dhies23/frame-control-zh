@@ -33,7 +33,7 @@ class PublisherSources(unittest.TestCase):
     def test_curated_artwork_has_recorded_image_evidence(self):
         evidence = {r['url']: r for r in json.loads((FIX / 'artwork-check.json').read_text())}
         entries = github.search(github.sources()[0], '')
-        self.assertEqual(len(entries), 4)
+        self.assertEqual(len(entries), 3)
         for entry in entries:
             self.assertTrue(entry['summary'])
             images = entry['images']
@@ -45,9 +45,18 @@ class PublisherSources(unittest.TestCase):
         self.assertTrue(entries[1]['images']['screenshots'])
         self.assertTrue(entries[2]['images']['screenshots'])
 
+    def test_apps_with_a_native_steam_version_are_not_curated(self):
+        # Open Brush runs natively from Steam on the Frame and stays current there. Its Quest APK,
+        # curated with VR banner art, kept turning up as the Featured app and confused people (#71).
+        repos = {c['repo'].lower() for c in github._curated()}
+        names = {c['name'].lower() for c in github._curated()}
+        self.assertNotIn('icosa-foundation/open-brush', repos)
+        self.assertNotIn('open brush', names)
+        self.assertEqual(github.search(github.sources()[0], 'brush'), [])
+
     def test_topic_keeps_curated_artwork(self):
         curated = github._curated()[1]
-        repo = {'full_name': curated['repo'], 'name': 'open-brush',
+        repo = {'full_name': curated['repo'], 'name': curated['repo'].split('/')[1],
                 'owner': {'avatar_url': 'https://avatars.githubusercontent.com/u/1'}}
         with patch.object(github, '_api', return_value={'items': [repo]}):
             entry = github.search(github.sources()[0], 'topic:openxr')[0]
@@ -57,8 +66,7 @@ class PublisherSources(unittest.TestCase):
         self.assertIsNone(unknown['images']['banner'])
 
     def test_real_releases(self):
-        for key, repo in [('khronos', 'KhronosGroup/OpenXR-SDK-Source'),
-                          ('brush', 'icosa-foundation/open-brush'), ('tux', 'SgtBilko76/SuperTux-3D')]:
+        for key, repo in [('khronos', 'KhronosGroup/OpenXR-SDK-Source'), ('tux', 'SgtBilko76/SuperTux-3D')]:
             with patch.object(github, '_api', return_value=json.loads((FIX / (key + '-releases.json')).read_text())):
                 e = github.details(github.sources()[0], repo)
                 self.assertTrue(e['downloadable'])

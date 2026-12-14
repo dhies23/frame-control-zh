@@ -352,6 +352,22 @@ const timer=event==='never'?null:setTimeout(async ()=>{
         self.assertEqual(pending, [])
         page.sock.close.assert_called_once()
 
+    def test_wait_for_panel_records_first_devtools_port_appearance_time(self):
+        page = self.ready_page()
+        ticks = 0
+        def publish_later():
+            nonlocal ticks
+            ticks += 1
+            if ticks == 3:
+                self.port.write_text('12345\nfixture')
+        self.on_sleep = publish_later
+        self.assertIs(self.wait(self.browser, self.profile, self.report), page)
+        clock = self.report['startupClock']
+        self.assertEqual(clock['devToolsPortSeenAfterSeconds'], 0.6)
+        self.assertEqual(clock['browserConnectionDeadlineAfterSeconds'], 60)
+        self.assertEqual(clock['readinessDeadlineAfterSeconds'], 60.6)
+        self.assertTrue(clock['readinessPassed'])
+
 
 if __name__ == '__main__':
     unittest.main()

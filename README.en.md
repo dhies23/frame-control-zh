@@ -11,8 +11,9 @@ See what the headset sees, install games and Android apps, move files and text a
 [![Platforms](https://img.shields.io/badge/macOS%20%7C%20Windows%20%7C%20Linux-2a475e?label=runs%20on)](#install)
 [![Checks](https://img.shields.io/github/actions/workflow/status/saphid/frame-control/checks.yml?branch=main&label=checks)](https://github.com/saphid/frame-control/actions/workflows/checks.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-66c0f4)](LICENSE)
+[![Discord](https://img.shields.io/badge/Discord-join%20the%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/eq8VMhqGYw)
 
-[**Website**](https://framecontrol.fun) · [**Download**](#install) · [Trailer](#trailer) · [Features](#features) · [Set up the headset](#set-up-the-headset) · [Feedback](#feedback) · [Docs](#going-further)
+[**Website**](https://framecontrol.fun) · [**Download**](#install) · [Trailer](#trailer) · [Features](#features) · [Set up the headset](#set-up-the-headset) · [Feedback](#feedback) · [Discord](https://discord.gg/eq8VMhqGYw) · [Docs](#going-further)
 
 <br>
 
@@ -103,7 +104,7 @@ SSH, SFTP, Steam Link, remote desktop, volume, sleep, restart and shut down.
 <td colspan="2" valign="top">
 
 **💾 Backup and recovery**<br>
-Copy game saves, settings and Android app data to your computer, and restore them after a factory reset. Sign-in files and keys are never copied. A Return to Game Mode button helps when the headset is stuck in Desktop Mode. Not tested on a headset yet. [How it works](docs/backup-and-recovery.md).
+Copy supported saves and settings to your computer. Private Android app data is optional. Backups are unencrypted and may contain sign-ins. Check the receipt and verify your files before a reset. **Return to Game Mode** helps when the headset is stuck in Desktop Mode. [How it works](docs/backup-and-recovery.md).
 
 </td>
 </tr>
@@ -234,6 +235,14 @@ If it complains about FUSE, install `libfuse2` (Ubuntu 24.04+: `libfuse2t64`),
 or run it with `--appimage-extract-and-run`.
 </details>
 
+### If an update breaks something
+
+Go back to the version you had: **Settings → Privacy & updates → Roll back**.
+The app checks the older installer like an update and doesn't offer the
+broken version again. To do it by hand, download an earlier version from the
+[releases page](https://github.com/saphid/frame-control/releases). See
+[Rolling back](docs/rollback.md).
+
 ## Open the app
 
 **Optional: open at login.** In the installed desktop app, choose **Frame → Open at Login**. It is off by default. When on, a login launch starts in the tray or menu bar if that control is available; click its icon to open the window, or use its **Quit Frame Control** menu item. Closing the window keeps the app in the tray while this option is on. Turn the same menu option off to remove its OS login item. On Linux this creates or removes only Frame Control's own file in `~/.config/autostart/` (or `$XDG_CONFIG_HOME/autostart/`). If the desktop has no working tray, the window opens at login instead. A source checkout does not offer this setting.
@@ -303,8 +312,13 @@ use the [feedback form](https://framecontrol.fun/feedback/). Please include:
 - your computer's OS and your SteamOS build (Steam Settings → System)
 - the server log: **Frame → Show Server Log** in the app
 
-Issues and PRs opened directly on GitHub by new contributors are auto-closed
-until a maintainer approves them; see [CONTRIBUTING.md](CONTRIBUTING.md).
+For questions, help and chat with other Frame owners, join the
+[Frame Control Discord](https://discord.gg/eq8VMhqGYw). Bugs still belong in a report or a
+[GitHub issue](https://github.com/saphid/frame-control/issues), so they're tracked
+and don't get lost in chat.
+
+Issues and PRs from new contributors stay open and get the `untriaged` label
+until a maintainer has reviewed them; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Going further
 
