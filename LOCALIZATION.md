@@ -9,7 +9,9 @@
 
 ## 汉化了什么
 
-| 文件 | 内容 | 条数 |
+下表是 0.4.64 那轮各文件的译文条数（0.4.68 上游把 `ui/index.html` 拆成了模块，条数已经重新分布，总量 4112 条）。
+
+| 文件 | 内容 | 条数（0.4.64） |
 |---|---|---|
 | `ui/index.html` | 主界面（应用 / 游戏 / 工具 / 设置四个标签页、连接向导、头显画面、传文件、备份、Decky、模组、舒适度等） | 2463 |
 | `ui/control-center.js` | 控制中心搜索的条目、描述与关键词（关键词中英双语，两种语言都能搜到） | 296 |
@@ -74,7 +76,7 @@
 
 上游这次把 `ui/index.html` 拆成了一堆模块（`store-ui.js`、`connection-ui.js`、`voice-input.js`…），`server.py` 也大改，逐行解冲突不现实。所以流程改成「以上游为准，重新派生汉化」：
 
-1. **取上游**：`git merge -X theirs upstream/main`，然后把 `ui/ app/ frame/ scripts/` 全部按上游覆盖，只保留本分支自有的 `LOCALIZATION.md`、`tools/zh-hans/`、`release.yml`、中文 README。
+1. **取上游**：`git merge -X theirs upstream/main`，然后把 `ui/ app/ frame/ scripts/` 全部按上游覆盖，只保留本分支自有的 `LOCALIZATION.md`、`tools/zh-hans/`、`.github/workflows/release-win.yml`、中文 README。
 2. **翻译记忆（TM）**：把上一版 3628 条原文→译文建成索引，新树里同样的英文串直接命中（本轮 4112 条里 3054 条自动命中，占 74%），只剩 1064 条要新译。
 3. **两条闸门挡住旧 bug**：TM 不是无脑套用。旧译文里那些「被代码当数据用」的串（电池状态、`for..of` 数组元素、IPC 名）在入 TM 前就被剔除，否则会用旧的中文译文重演一次「按钮全失灵」。
    - `data_values.py`：扫描源码里出现在比较/查找位置的字符串字面量，凡是这种值（`"Full"`、`"Charging"`、`"your file manager"`…）一律不翻。
