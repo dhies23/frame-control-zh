@@ -57,7 +57,7 @@
 - **官网与静态站点**：`site/`、`docs/install.html`。
 - **iOS / Android 原生端**：`ios/`、`android/` 的界面字符串。
 - **测试**：`tests/` 里大量断言直接比对英文界面文字，汉化后这些断言会失败，所以本分支**删掉了上游的 CI**（`checks.yml` 等是给英文界面写的，留着只会每次推送都红）。`.github/workflows/` 里现在只剩一个 `release-win.yml`：在 GitHub 上编译 Windows 安装包与便携 zip 并挂到 Release。上游的 Python 单元测试大部分与文案无关，本地仍可运行。
-- **Windows「PC 进头显」串流辅助库**：上游 CI 用 MSYS2 + GStreamer 现场编译 `desktop/`，本分支的 release 工作流没有编它。该功能在上游仍是实验性的、默认关闭；缺了它只是这一项不可用。
+- **Windows「PC 进头显」串流辅助库**：从 `zh-0.4.68.1` 起已经编译进包了（MSYS2 UCRT64 + GStreamer 现场编译 `pc-host.dll`，连同用到的 GStreamer 运行库与插件一起放进 `resources/desktop/bundle`）。功能本身在上游仍是实验性、默认关闭，需要在应用里手动打开。
 - 品牌名、命令、路径、URL、版本号、协议名（`Frame Control`、`SteamVR`、`Decky`、`APK`、`SSH`、`Wi-Fi` 等）按惯例保留英文。
 
 ## 翻译是怎么做的
@@ -157,6 +157,6 @@ python tools/zh-hans/check_code_positions.py ui/*.html ui/*.js app/*.js
 
 ## 发行包与自更新
 
-Windows 安装包和便携 zip 由 `.github/workflows/release-win.yml` 在 GitHub Actions 上编译（`npm ci` → `fetch-deps` → `electron-builder` → `SHA256SUMS` → 传到 Release），推送 `zh-*` / `v*` tag 或手动 dispatch 触发。工作流不编译 `desktop/`（Windows「PC 进头显」串流辅助库，上游仍属实验性、默认关闭），所以那一项在这个包里不可用。
+Windows 安装包和便携 zip 由 `.github/workflows/release-win.yml` 在 GitHub Actions 上编译（`npm ci` → `fetch-deps` → `electron-builder` → `SHA256SUMS` → 传到 Release），推送 `zh-*` / `v*` tag 或手动 dispatch 触发。工作流会用 MSYS2 编译 `desktop/`（Windows「PC 进头显」串流辅助库），因此包里带 `resources/desktop/bundle/pc-host.dll` 与它的 GStreamer 依赖；产物校验会检查这个文件是否存在。
 
 **自更新仍然指向上游**：`app/updater.js` 里 `REPO = "saphid/frame-control"`，检查的是上游的 release 与 `update.json`。所以点了「更新并重启」会装成**英文原版**，中文界面随之消失。要更新中文版，只能回到本仓库的 Release 页面手动下新包。要彻底关掉提示，可以在应用设置里关闭自动更新检查，或者干脆不改。
